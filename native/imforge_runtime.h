@@ -51,6 +51,16 @@ std::string* String(Project* p, const char* name);
 float* Color(Project* p, const char* name);   // float[4]
 void GetCanvas(Project* p, float* w, float* h, float bg[4], int* bg_kind);
 
+// ---- style tables (shared with the editor and the code generator)
+int StyleFieldCount();                                  // members of ImGuiStyle a theme may set
+const char* StyleFieldName(int i);
+int StyleFieldComponents(int i);                        // 1: float, 2: ImVec2
+float* StyleFieldPtr(ImGuiStyle* style, int i);
+int StyleFieldMinVersion(int i);                        // IMGUI_VERSION_NUM that introduced the member
+int StyleVarCount();                                    // ImGuiStyleVar_ values usable as per-widget overrides
+const char* StyleVarName(int i);
+int StyleVarComponents(int i);
+
 // ---- editor support
 void SetEditMode(Project* p, bool edit);
 void SetSelection(Project* p, const char* node_id);

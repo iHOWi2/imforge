@@ -1,0 +1,27 @@
+# Desktop example of the exported menu. Needs GLFW 3 and OpenGL.
+#   cmake -B build && cmake --build build && ./build/menu_example
+# Dear ImGui is taken from third_party/imgui (export with "Dear ImGui sources", or put your copy there).
+cmake_minimum_required(VERSION 3.10)
+project(menu_example C CXX)
+set(CMAKE_CXX_STANDARD 11)
+option(MENU_LUA "Run the project's Lua scripts" @LUA@)
+
+set(IMGUI ${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui)
+if(NOT EXISTS ${IMGUI}/imgui.cpp)
+    message(FATAL_ERROR "Dear ImGui not found in third_party/imgui")
+endif()
+set(SOURCES example/main.cpp src/menu.cpp
+    ${IMGUI}/imgui.cpp ${IMGUI}/imgui_draw.cpp ${IMGUI}/imgui_tables.cpp ${IMGUI}/imgui_widgets.cpp
+    ${IMGUI}/backends/imgui_impl_glfw.cpp ${IMGUI}/backends/imgui_impl_opengl3.cpp)
+if(MENU_LUA)
+    file(GLOB LUA_SRC third_party/lua/*.c)
+    list(APPEND SOURCES ${LUA_SRC})
+endif()
+add_executable(menu_example ${SOURCES})
+target_include_directories(menu_example PRIVATE src ${IMGUI} ${IMGUI}/backends third_party/lua)
+find_package(glfw3 REQUIRED)
+find_package(OpenGL REQUIRED)
+target_link_libraries(menu_example glfw OpenGL::GL ${CMAKE_DL_LIBS})
+if(UNIX)
+    target_link_libraries(menu_example m)
+endif()

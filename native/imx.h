@@ -270,13 +270,21 @@ struct NavStyle {
 };
 struct NavRec { ImGuiID id; bool vertical; NavStyle st; int count; float size; };
 
+struct TouchState {
+    bool tracking, scrolling; int axis; ImVec2 start, last, vel; ImGuiWindow* target; ImGuiWindow* inertia; ImGuiID lockId; ImGuiStorage xwin;
+    TouchState() : tracking(false), scrolling(false), axis(1), target(NULL), inertia(NULL), lockId(0) {}
+};
 struct Context {
     ImGuiStorage map; ImVector<AnimState> pool;
     ImVector<XformRec> xstack; ImVector<ItemFxRec> istack; ImVector<WindowRec> wstack; ImVector<NavRec> nstack;
     ImVector<Toast> toasts; ImVector<ParticleSet*> particles;
     ImGuiStorage rects;  // last frame item rects (4 floats per id)
+    TouchState touch;
 };
-inline Context& Ctx() { static Context c; return c; }
+// One Context per ImGui context. With several ImGui contexts, call SetContext() whenever you switch between them.
+inline Context*& ContextPtr() { static Context* p = NULL; return p; }
+inline void SetContext(Context* c) { ContextPtr() = c; }
+inline Context& Ctx() { static Context def; Context* p = ContextPtr(); return p ? *p : def; }
 inline AnimState* GetState(ImGuiID id) {
     Context& c = Ctx();
     int idx = c.map.GetInt(id, -1);
@@ -397,14 +405,15 @@ inline void Particles(ImDrawList* dl, ImGuiID id, ImVec2 a, ImVec2 b, int count,
         p.x += p.z * speed * dt / w; p.y += p.w * speed * dt / h;
         if (p.x < 0) p.x += 1; if (p.x > 1) p.x -= 1; if (p.y < 0) p.y += 1; if (p.y > 1) p.y -= 1;
     }
+    int budget = 1200;   // keeps the draw list well below the 16-bit index limit
     for (int i = 0; i < ps->p.Size; i++) {
         ImVec2 pi(a.x + ps->p[i].x * w, a.y + ps->p[i].y * h);
         dl->AddCircleFilled(pi, size, col, 8);
-        if (!links) continue;
+        if (!links || budget <= 0) continue;
         for (int j = i + 1; j < ps->p.Size; j++) {
             ImVec2 pj(a.x + ps->p[j].x * w, a.y + ps->p[j].y * h);
             float dx = pi.x - pj.x, dy = pi.y - pj.y; float d2 = dx * dx + dy * dy;
-            if (d2 < link_dist * link_dist) dl->AddLine(pi, pj, MulAlpha(col, (1.0f - sqrtf(d2) / link_dist) * 0.6f), 1.0f);
+            if (d2 < link_dist * link_dist && budget-- > 0) dl->AddLine(pi, pj, MulAlpha(col, (1.0f - sqrtf(d2) / link_dist) * 0.6f), 1.0f);
         }
     }
 }
@@ -833,33 +842,90 @@ inline void EndNav() {
     ImGui::EndChild();
 }
 
+// ------------------------------------------------------------------ touch scrolling
+// Widgets that need vertical drags (colour pickers, vertical sliders...) call this while they are active.
+inline void TouchScrollLock() { ImGuiID id = ImGui::GetActiveID(); if (id) Ctx().touch.lockId = id; }
+// Allows horizontal drag-scrolling of the current window (only use it for windows without sliders).
+inline void TouchScrollEnableX() { Ctx().touch.xwin.SetBool(ImGui::GetCurrentWindow()->ID, true); }
+inline bool IsTouchScrolling() { return Ctx().touch.scrolling; }
+// Drag anywhere to scroll, with inertia - what a touch screen user expects. Call once per frame right after ImGui::NewFrame().
+inline void TouchScroll(float slop = 8.0f, float friction = 4.5f) {
+    ImGuiContext& g = *ImGui::GetCurrentContext(); ImGuiIO& io = g.IO; TouchState& t = Ctx().touch;
+    const ImGuiID sid = 0x7453c011;
+    float dt = io.DeltaTime > 0.0f ? io.DeltaTime : 1.0f / 60.0f;
+    if (ImGui::IsMouseClicked(0)) { t.tracking = true; t.scrolling = false; t.start = t.last = io.MousePos; t.target = g.HoveredWindow; t.vel = ImVec2(0, 0); t.inertia = NULL; }
+    if (t.tracking && io.MouseDown[0]) {
+        ImVec2 pos = io.MousePos;
+        if (!t.scrolling && t.target) {
+            float ax = fabsf(pos.x - t.start.x), ay = fabsf(pos.y - t.start.y);
+            int axis = (ay > slop && ay > ax) ? 1 : ((ax > slop && ax > ay) ? 0 : -1);
+            if (axis >= 0) {
+                bool blocked = g.MovingWindow != NULL || g.DragDropActive || (g.ActiveId != 0 && g.ActiveId == t.lockId);
+                if (!blocked && g.ActiveId != 0) for (ImGuiWindow* w = t.target; w && !blocked; w = (w->Flags & ImGuiWindowFlags_ChildWindow) ? w->ParentWindow : NULL) {
+                    if (g.ActiveId == ImGui::GetWindowScrollbarID(w, ImGuiAxis_X) || g.ActiveId == ImGui::GetWindowScrollbarID(w, ImGuiAxis_Y)) blocked = true;
+                    for (int n = 0; n < 4 && !blocked; n++) if (g.ActiveId == ImGui::GetWindowResizeCornerID(w, n) || g.ActiveId == ImGui::GetWindowResizeBorderID(w, (ImGuiDir)n)) blocked = true;
+                }
+                ImGuiWindow* w = blocked ? NULL : t.target;
+                while (w) {
+                    bool can = axis == 1 ? (w->ScrollMax.y > 0.0f && !(w->Flags & ImGuiWindowFlags_NoScrollWithMouse)) : (w->ScrollMax.x > 0.0f && t.xwin.GetBool(w->ID, false));
+                    if (can) break;
+                    w = (w->Flags & ImGuiWindowFlags_ChildWindow) ? w->ParentWindow : NULL;
+                }
+                if (w) { t.scrolling = true; t.axis = axis; t.target = w; t.last = pos; ImGui::ClearActiveID(); }
+                else if (blocked || axis == 1) t.target = NULL;   // decided: this gesture is not a scroll
+            }
+        }
+        if (t.scrolling) {
+            ImVec2 d(pos.x - t.last.x, pos.y - t.last.y);
+            if (t.axis == 1) ImGui::SetScrollY(t.target, t.target->Scroll.y - d.y); else ImGui::SetScrollX(t.target, t.target->Scroll.x - d.x);
+            t.vel = ImVec2(Mix(t.vel.x, d.x / dt, 0.45f), Mix(t.vel.y, d.y / dt, 0.45f));
+            if (g.ActiveId != sid) ImGui::SetActiveID(sid, t.target);
+            ImGui::KeepAliveID(sid);
+        }
+        t.last = pos;
+    } else if (t.tracking) {
+        t.tracking = false;
+        if (t.scrolling) {
+            t.scrolling = false; if (g.ActiveId == sid) ImGui::ClearActiveID();
+            float v = t.axis == 1 ? t.vel.y : t.vel.x;
+            t.inertia = fabsf(v) > 60.0f ? t.target : NULL;
+        }
+    }
+    if (!t.scrolling && t.inertia) {
+        ImGuiWindow* w = t.inertia;
+        if (t.axis == 1) { float y = w->Scroll.y - t.vel.y * dt; ImGui::SetScrollY(w, y); if (y <= 0.0f || y >= w->ScrollMax.y) t.vel.y = 0.0f; t.vel.y *= expf(-friction * dt); if (fabsf(t.vel.y) < 12.0f) t.inertia = NULL; }
+        else { float x = w->Scroll.x - t.vel.x * dt; ImGui::SetScrollX(w, x); if (x <= 0.0f || x >= w->ScrollMax.x) t.vel.x = 0.0f; t.vel.x *= expf(-friction * dt); if (fabsf(t.vel.x) < 12.0f) t.inertia = NULL; }
+    }
+}
+
 // ------------------------------------------------------------------ notifications
 enum ToastKind { Toast_Info = 0, Toast_Success, Toast_Warning, Toast_Error };
 inline void Notify(const char* text, int kind = Toast_Info, float duration = 3.0f) {
     Toast t; snprintf(t.text, sizeof(t.text), "%s", text); t.kind = kind; t.start = ImGui::GetTime(); t.dur = duration;
     Ctx().toasts.push_back(t);
 }
-// Call once per frame after all windows.
-inline void RenderNotifications() {
+// Call once per frame after all windows. scale: UI scale of the host (1 = sizes in pixels).
+inline void RenderNotifications(float scale = 1.0f) {
     Context& c = Ctx(); if (c.toasts.Size == 0) return;
     ImDrawList* dl = ImGui::GetForegroundDrawList();
     ImVec2 ds = ImGui::GetIO().DisplaySize; double now = ImGui::GetTime();
-    float y = ds.y - 18.0f; const float pad = 12.0f;
+    const float pad = 12.0f * scale, margin = 18.0f * scale, wrap = ImMin(320.0f * scale, ds.x - margin * 2.0f - pad * 2.0f - 6.0f * scale), rd = 8.0f * scale, bar = 4.0f * scale;
+    float y = ds.y - margin;
     static const ImU32 kcol[4] = { IM_COL32(80, 150, 255, 255), IM_COL32(70, 200, 120, 255), IM_COL32(240, 180, 60, 255), IM_COL32(240, 80, 80, 255) };
     for (int i = c.toasts.Size - 1; i >= 0; i--) {
         Toast& t = c.toasts[i]; float el = (float)(now - t.start);
         if (el > t.dur) { c.toasts.erase(c.toasts.Data + i); continue; }
         float in = Eval(Ease(Ease_OutCubic), Sat(el / 0.25f)), out = 1.0f - Eval(Ease(Ease_InCubic), Sat((el - (t.dur - 0.3f)) / 0.3f));
         float a = in * out;
-        ImVec2 ts = ImGui::CalcTextSize(t.text, NULL, false, 320.0f);
-        float w = ts.x + pad * 2 + 6.0f, h = ts.y + pad * 2;
-        ImVec2 p0(ds.x - w - 18.0f + (1.0f - in) * 60.0f, y - h), p1(p0.x + w, y);
-        Glow(dl, p0, p1, IM_COL32(0, 0, 0, (int)(110 * a)), 14.0f, 8.0f, ImVec2(0, 4));
-        dl->AddRectFilled(p0, p1, IM_COL32(28, 30, 38, (int)(245 * a)), 8.0f);
-        dl->AddRectFilled(p0, ImVec2(p0.x + 4.0f, p1.y), MulAlpha(kcol[t.kind & 3], a), 8.0f, ImDrawFlags_RoundCornersLeft);
-        dl->AddText(NULL, 0.0f, ImVec2(p0.x + pad + 6.0f, p0.y + pad), IM_COL32(235, 238, 245, (int)(255 * a)), t.text, NULL, 320.0f);
-        dl->AddRectFilled(ImVec2(p0.x + 4.0f, p1.y - 2.0f), ImVec2(p0.x + 4.0f + (w - 4.0f) * (1.0f - Sat(el / t.dur)), p1.y), MulAlpha(kcol[t.kind & 3], 0.6f * a));
-        y -= (h + 8.0f) * Sat(a * 1.5f);
+        ImVec2 ts = ImGui::CalcTextSize(t.text, NULL, false, wrap);
+        float w = ts.x + pad * 2 + 6.0f * scale, h = ts.y + pad * 2;
+        ImVec2 p0(ds.x - w - margin + (1.0f - in) * 60.0f * scale, y - h), p1(p0.x + w, y);
+        Glow(dl, p0, p1, IM_COL32(0, 0, 0, (int)(110 * a)), 14.0f * scale, rd, ImVec2(0, 4 * scale));
+        dl->AddRectFilled(p0, p1, IM_COL32(28, 30, 38, (int)(245 * a)), rd);
+        dl->AddRectFilled(p0, ImVec2(p0.x + bar, p1.y), MulAlpha(kcol[t.kind & 3], a), rd, ImDrawFlags_RoundCornersLeft);
+        dl->AddText(NULL, 0.0f, ImVec2(p0.x + pad + 6.0f * scale, p0.y + pad), IM_COL32(235, 238, 245, (int)(255 * a)), t.text, NULL, wrap);
+        dl->AddRectFilled(ImVec2(p0.x + bar, p1.y - 2.0f * scale), ImVec2(p0.x + bar + (w - bar) * (1.0f - Sat(el / t.dur)), p1.y), MulAlpha(kcol[t.kind & 3], 0.6f * a));
+        y -= (h + 8.0f * scale) * Sat(a * 1.5f);
     }
 }
 

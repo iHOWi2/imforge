@@ -1,5 +1,6 @@
 // imforge_runtime.cpp - see imforge_runtime.h. License: MIT.
 #include "imforge_runtime.h"
+#include "imforge_json.h"
 #include "imx.h"
 #ifdef IMFORGE_LUA
 #include "imx_lua.h"
@@ -11,95 +12,6 @@
 #include <ctype.h>
 
 namespace ImForge {
-
-// ============================================================ JSON
-struct JVal {
-    enum Type { Null, Bool, Num, Str, Arr, Obj };
-    Type t; bool b; double n; std::string s; std::vector<JVal> a; std::vector<std::pair<std::string, JVal> > o;
-    JVal() : t(Null), b(false), n(0) {}
-    const JVal* get(const char* k) const {
-        if (t != Obj) return 0;
-        int lo = 0, hi = (int)o.size() - 1;
-        while (lo <= hi) { int mid = (lo + hi) / 2; int c = strcmp(o[mid].first.c_str(), k); if (c == 0) return &o[mid].second; if (c < 0) lo = mid + 1; else hi = mid - 1; }
-        return 0;
-    }
-    void set(const char* k, const JVal& v) {
-        if (t != Obj) { t = Obj; o.clear(); }
-        size_t i = 0; while (i < o.size() && strcmp(o[i].first.c_str(), k) < 0) i++;
-        if (i < o.size() && o[i].first == k) o[i].second = v; else o.insert(o.begin() + i, std::make_pair(std::string(k), v));
-    }
-    void setNum(const char* k, double v) { JVal j; j.t = Num; j.n = v; set(k, j); }
-    double num(const char* k, double def) const { const JVal* v = get(k); if (!v) return def; if (v->t == Num) return v->n; if (v->t == Bool) return v->b ? 1 : 0; return def; }
-    bool boolean(const char* k, bool def) const { const JVal* v = get(k); if (!v) return def; if (v->t == Bool) return v->b; if (v->t == Num) return v->n != 0; return def; }
-    const char* str(const char* k, const char* def) const { const JVal* v = get(k); return v && v->t == Str ? v->s.c_str() : def; }
-};
-struct JParser {
-    const char* p; const char* end; std::string err; int depth;
-    void ws() { while (p < end && (*p == ' ' || *p == '\n' || *p == '\t' || *p == '\r')) p++; }
-    bool fail(const char* m) { if (err.empty()) err = m; return false; }
-    static void utf8(std::string& s, unsigned c) {
-        if (c < 0x80) s.push_back((char)c);
-        else if (c < 0x800) { s.push_back((char)(0xC0 | (c >> 6))); s.push_back((char)(0x80 | (c & 0x3F))); }
-        else if (c < 0x10000) { s.push_back((char)(0xE0 | (c >> 12))); s.push_back((char)(0x80 | ((c >> 6) & 0x3F))); s.push_back((char)(0x80 | (c & 0x3F))); }
-        else { s.push_back((char)(0xF0 | (c >> 18))); s.push_back((char)(0x80 | ((c >> 12) & 0x3F))); s.push_back((char)(0x80 | ((c >> 6) & 0x3F))); s.push_back((char)(0x80 | (c & 0x3F))); }
-    }
-    bool hex4(unsigned* out) {
-        if (end - p < 4) return false; unsigned v = 0;
-        for (int i = 0; i < 4; i++) { char c = *p++; v <<= 4; if (c >= '0' && c <= '9') v |= (unsigned)(c - '0'); else if (c >= 'a' && c <= 'f') v |= (unsigned)(c - 'a' + 10); else if (c >= 'A' && c <= 'F') v |= (unsigned)(c - 'A' + 10); else return false; }
-        *out = v; return true;
-    }
-    bool string(std::string& s) {
-        if (p >= end || *p != '"') return fail("expected string"); p++;
-        while (p < end && *p != '"') {
-            if (*p == '\\') {
-                p++; if (p >= end) return fail("bad escape");
-                char c = *p++;
-                switch (c) {
-                case 'n': s.push_back('\n'); break; case 't': s.push_back('\t'); break; case 'r': s.push_back('\r'); break;
-                case 'b': s.push_back('\b'); break; case 'f': s.push_back('\f'); break;
-                case 'u': { unsigned u; if (!hex4(&u)) return fail("bad \\u escape");
-                    if (u >= 0xD800 && u < 0xDC00 && end - p >= 6 && p[0] == '\\' && p[1] == 'u') { p += 2; unsigned lo; if (!hex4(&lo)) return fail("bad \\u escape"); u = 0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00); }
-                    utf8(s, u); break; }
-                default: s.push_back(c);
-                }
-            } else s.push_back(*p++);
-        }
-        if (p >= end) return fail("unterminated string"); p++; return true;
-    }
-    bool value(JVal& v) {
-        if (++depth > 256) return fail("too deep");
-        ws(); if (p >= end) return fail("unexpected end");
-        bool ok = true;
-        if (*p == '{') {
-            p++; v.t = JVal::Obj; ws();
-            if (p < end && *p == '}') p++;
-            else for (;;) {
-                ws(); std::string k; if (!string(k)) { ok = false; break; }
-                ws(); if (p >= end || *p != ':') { ok = fail("expected ':'"); break; } p++;
-                v.o.push_back(std::make_pair(k, JVal()));
-                if (!value(v.o.back().second)) { ok = false; break; }
-                ws(); if (p < end && *p == ',') { p++; continue; }
-                if (p < end && *p == '}') { p++; break; }
-                ok = fail("expected ',' or '}'"); break;
-            }
-            if (ok) std::stable_sort(v.o.begin(), v.o.end(), [](const std::pair<std::string, JVal>& x, const std::pair<std::string, JVal>& y) { return x.first < y.first; });
-        } else if (*p == '[') {
-            p++; v.t = JVal::Arr; ws();
-            if (p < end && *p == ']') p++;
-            else for (;;) {
-                v.a.push_back(JVal()); if (!value(v.a.back())) { ok = false; break; }
-                ws(); if (p < end && *p == ',') { p++; continue; }
-                if (p < end && *p == ']') { p++; break; }
-                ok = fail("expected ',' or ']'"); break;
-            }
-        } else if (*p == '"') { v.t = JVal::Str; ok = string(v.s); }
-        else if (end - p >= 4 && !strncmp(p, "true", 4)) { v.t = JVal::Bool; v.b = true; p += 4; }
-        else if (end - p >= 5 && !strncmp(p, "false", 5)) { v.t = JVal::Bool; v.b = false; p += 5; }
-        else if (end - p >= 4 && !strncmp(p, "null", 4)) { p += 4; }
-        else { char* e = 0; v.n = strtod(p, &e); if (e == p) ok = fail("unexpected character"); else { v.t = JVal::Num; p = e; } }
-        depth--; return ok;
-    }
-};
 
 // ============================================================ model
 enum NodeType { T_Unknown = 0, T_Window, T_Child, T_Group, T_Row, T_TabBar, T_TabItem, T_NavTabs, T_Page, T_Header, T_Tree, T_Table, T_Popup, T_MenuBar, T_Menu, T_MenuItem,
@@ -133,7 +45,9 @@ static ImX::Ease ParseEase(const JVal* v) {
 
 struct Node {
     std::string id, type; NodeType t; JVal p; std::vector<Node> ch;
-    bool reveal; float lastW; bool geomInit; float gx, gy, gw, gh;
+    std::string autoVar; bool reveal; float lastW; bool geomInit; float gx, gy, gw, gh;
+    // The bound variable; widgets without one get a private variable so they still work.
+    const char* var() const { const char* v = p.str("var", ""); return *v ? v : autoVar.c_str(); }
     Node() : t(T_Unknown), reveal(false), lastW(0), geomInit(false), gx(0), gy(0), gw(0), gh(0) {}
     float f(const char* k, float def = 0.0f) const { return (float)p.num(k, def); }
     int i(const char* k, int def = 0) const { return (int)p.num(k, def); }
@@ -176,11 +90,11 @@ struct Project {
     Host host; bool edit; std::string selection; std::vector<NodeRect> rects;
     ImX::ItemFx globalFx; bool globalFxOn;
     float canvasW, canvasH, bg[4]; int bgKind;
-    std::string luaGlobal; bool luaInit;
+    std::string luaGlobal; bool luaInit; bool touchScroll;
 #ifdef IMFORGE_LUA
     lua_State* L;
 #endif
-    Project() : edit(false), globalFxOn(false), canvasW(1280), canvasH(720), bgKind(0), luaInit(false) { bg[0] = bg[1] = bg[2] = 0.1f; bg[3] = 1.0f;
+    Project() : edit(false), globalFxOn(false), canvasW(1280), canvasH(720), bgKind(0), luaInit(false), touchScroll(true) { bg[0] = bg[1] = bg[2] = 0.1f; bg[3] = 1.0f;
 #ifdef IMFORGE_LUA
         L = 0;
 #endif
@@ -191,6 +105,7 @@ static bool ParseNode(const JVal& j, Node& n, int depth) {
     if (j.t != JVal::Obj || depth > 64) return false;
     n.id = j.str("id", ""); n.type = j.str("type", "");
     n.t = T_Unknown; for (int i = 1; i < T_COUNT; i++) if (n.type == kTypeNames[i]) { n.t = (NodeType)i; break; }
+    n.autoVar = "@" + n.id;
     const JVal* p = j.get("p"); if (p && p->t == JVal::Obj) n.p = *p; else n.p.t = JVal::Obj;
     const JVal* ch = j.get("ch");
     if (ch && ch->t == JVal::Arr) for (size_t i = 0; i < ch->a.size(); i++) { Node c; if (ParseNode(ch->a[i], c, depth + 1)) n.ch.push_back(c); }
@@ -222,8 +137,8 @@ static void BindLuaVars(Project* P) {
 
 Project* Load(const char* json, std::string* error, Project* previous) {
     Project* P = new Project();
-    JParser ps; ps.p = json; ps.end = json + strlen(json); ps.depth = 0;
-    if (!ps.value(P->root) || P->root.t != JVal::Obj) { if (error) *error = ps.err.empty() ? "not a JSON object" : ps.err; delete P; return 0; }
+    std::string perr;
+    if (!JParse(json, strlen(json), P->root, &perr) || P->root.t != JVal::Obj) { if (error) *error = perr.empty() ? "not a JSON object" : perr; delete P; return 0; }
     const JVal& r = P->root;
     const JVal* nodes = r.get("nodes");
     if (nodes && nodes->t == JVal::Arr) for (size_t i = 0; i < nodes->a.size(); i++) { Node n; if (ParseNode(nodes->a[i], n, 0)) P->nodes.push_back(n); }
@@ -257,6 +172,8 @@ Project* Load(const char* json, std::string* error, Project* previous) {
         P->globalFx.smooth = an->boolean("smooth", true); P->globalFx.hoverDur = (float)an->num("hoverDur", 0.15); P->globalFx.hoverEase = ParseEase(an->get("ease"));
         P->globalFx.hoverScale = (float)an->num("hoverScale", 1.0); P->globalFx.pressScale = (float)an->num("pressScale", 1.0);
     }
+    const JVal* opt = r.get("options");
+    if (opt) P->touchScroll = opt->boolean("touchScroll", true);
     const JVal* code = r.get("code");
     if (code) P->luaGlobal = code->str("lua", "");
 #ifdef IMFORGE_LUA
@@ -321,13 +238,20 @@ std::string* String(Project* p, const char* name) { return &FindVar(p, name, V_S
 float* Color(Project* p, const char* name) { return FindVar(p, name, V_Color)->c; }
 void GetCanvas(Project* p, float* w, float* h, float bg[4], int* bg_kind) { if (w) *w = p->canvasW; if (h) *h = p->canvasH; if (bg) for (int i = 0; i < 4; i++) bg[i] = p->bg[i]; if (bg_kind) *bg_kind = p->bgKind; }
 
+// Colour names changed between ImGui versions: accept both spellings.
+static const JVal* GetColorByName(const JVal* cols, const char* name) {
+    const JVal* c = cols->get(name); if (c) return c;
+    static const char* const alias[][2] = { { "TabSelected", "TabActive" }, { "TabDimmed", "TabUnfocused" }, { "TabDimmedSelected", "TabUnfocusedActive" }, { "NavCursor", "NavHighlight" } };
+    for (size_t i = 0; i < IM_ARRAYSIZE(alias); i++) { if (!strcmp(name, alias[i][0])) return cols->get(alias[i][1]); if (!strcmp(name, alias[i][1])) return cols->get(alias[i][0]); }
+    return 0;
+}
 void ApplyTheme(Project* p) {
     ImGuiStyle st;
     const JVal* th = p->root.get("theme");
     const char* base = th ? th->str("base", "dark") : "dark";
     if (!strcmp(base, "light")) ImGui::StyleColorsLight(&st); else if (!strcmp(base, "classic")) ImGui::StyleColorsClassic(&st); else ImGui::StyleColorsDark(&st);
     const JVal* cols = th ? th->get("colors") : 0;
-    if (cols && cols->t == JVal::Obj) for (int i = 0; i < ImGuiCol_COUNT; i++) { const JVal* c = cols->get(ImGui::GetStyleColorName(i)); if (c) st.Colors[i] = ParseColor(c, st.Colors[i]); }
+    if (cols && cols->t == JVal::Obj) for (int i = 0; i < ImGuiCol_COUNT; i++) { const JVal* c = GetColorByName(cols, ImGui::GetStyleColorName(i)); if (c) st.Colors[i] = ParseColor(c, st.Colors[i]); }
     const JVal* sv = th ? th->get("style") : 0;
     if (sv && sv->t == JVal::Obj) for (size_t i = 0; i < IM_ARRAYSIZE(kStyleFields); i++) {
         const JVal* v = sv->get(kStyleFields[i].name); if (!v) continue;
@@ -419,7 +343,7 @@ static std::string Subst(Project* P, const char* text) {
 }
 
 // ============================================================ rendering
-static void RenderNode(Project* P, Node& n, int row_mode, float row_spacing);
+static bool RenderNode(Project* P, Node& n, int row_mode, float row_spacing);
 static void RenderChildren(Project* P, Node& n) { for (size_t i = 0; i < n.ch.size(); i++) RenderNode(P, n.ch[i], 0, 0); }
 
 static void Rec(Project* P, const Node& n, ImVec2 a, ImVec2 b, bool is_window = false) {
@@ -435,7 +359,7 @@ static int PushStyle(Project* P, const Node& n, int* out_vars, bool* out_font) {
     int colors = 0; *out_vars = 0; *out_font = false;
     const JVal* sc = n.p.get("sc");
     if (sc && sc->t == JVal::Obj && !sc->o.empty()) for (int i = 0; i < ImGuiCol_COUNT; i++) {
-        const JVal* c = sc->get(ImGui::GetStyleColorName(i));
+        const JVal* c = GetColorByName(sc, ImGui::GetStyleColorName(i));
         if (c) { ImGui::PushStyleColor(i, ParseColor(c, ImVec4(1, 1, 1, 1))); colors++; }
     }
     const JVal* sv = n.p.get("sv");
@@ -492,6 +416,7 @@ static std::vector<std::string> Items(const Node& n) {
     return out;
 }
 static void DoActions(Project* P, const Node& n) {
+    if (n.b("actClosePopup")) ImGui::CloseCurrentPopup();
     const char* a = n.s("actOpenPopup"); if (*a) ImGui::OpenPopup(a);
     a = n.s("actToggle"); if (*a) { bool* b = Bool(P, a); *b = !*b; }
     a = n.s("actSetVar"); if (*a) *Int(P, a) = n.i("actSetVal");
@@ -533,26 +458,26 @@ static void RenderWidget(Project* P, Node& n, bool* clicked, bool* changed, bool
     case T_Button:
         *clicked = ImX::Button(Label(n).c_str(), ImVec2(w, h), n.i("variant"), n.col("colA", 0), n.col("colB", 0), n.f("gradAngle"), n.f("rounding", -1.0f));
         break;
-    case T_Checkbox: { bool* v = Bool(P, n.s("var"));
+    case T_Checkbox: { bool* v = Bool(P, n.var());
         *changed = n.i("variant") == 1 ? ImX::Checkbox(Label(n).c_str(), v, n.col("accent", 0)) : ImGui::Checkbox(Label(n).c_str(), v);
         break; }
-    case T_Toggle: { bool* v = Bool(P, n.s("var")); ImX::ToggleStyle st; st.width = n.f("tw"); st.height = n.f("th"); st.colOn = n.col("colOn", 0); st.colOff = n.col("colOff", 0); st.colKnob = n.col("colKnob", 0);
+    case T_Toggle: { bool* v = Bool(P, n.var()); ImX::ToggleStyle st; st.width = n.f("tw"); st.height = n.f("th"); st.colOn = n.col("colOn", 0); st.colOff = n.col("colOff", 0); st.colKnob = n.col("colKnob", 0);
         st.labelLeft = n.b("labelLeft"); st.dur = n.f("dur", 0.18f); st.ease = n.ease("ease");
         *changed = ImX::Toggle(Label(n).c_str(), v, st); break; }
-    case T_Radio: { int* v = Int(P, n.s("var")); int val = n.i("value"); if (ImGui::RadioButton(Label(n).c_str(), *v == val)) { *v = val; *changed = true; } break; }
-    case T_SliderFloat: { float* v = Float(P, n.s("var")); const char* fmt = SafeFmt(n.s("fmt"), false, "%.2f");
+    case T_Radio: { int* v = Int(P, n.var()); int val = n.i("value"); if (ImGui::RadioButton(Label(n).c_str(), *v == val)) { *v = val; *changed = true; } break; }
+    case T_SliderFloat: { float* v = Float(P, n.var()); const char* fmt = SafeFmt(n.s("fmt"), false, "%.2f");
         if (n.i("variant") == 1) { ImX::SliderStyle st; st.colA = n.col("colA", 0); st.colB = n.col("colB", 0); st.trackHeight = n.f("trackH", 5.0f); st.knobRadius = n.f("knobR", 8.0f); st.showValue = n.b("showValue", true);
             *changed = ImX::SliderFloat(Label(n).c_str(), v, n.f("min"), n.f("max", 1.0f), fmt, st); }
         else *changed = ImGui::SliderFloat(Label(n).c_str(), v, n.f("min"), n.f("max", 1.0f), fmt);
         break; }
-    case T_SliderInt: { int* v = Int(P, n.s("var")); const char* fmt = SafeFmt(n.s("fmt"), true, "%d");
+    case T_SliderInt: { int* v = Int(P, n.var()); const char* fmt = SafeFmt(n.s("fmt"), true, "%d");
         if (n.i("variant") == 1) { ImX::SliderStyle st; st.colA = n.col("colA", 0); st.colB = n.col("colB", 0); st.trackHeight = n.f("trackH", 5.0f); st.knobRadius = n.f("knobR", 8.0f); st.showValue = n.b("showValue", true);
             *changed = ImX::SliderInt(Label(n).c_str(), v, n.i("min"), n.i("max", 100), fmt, st); }
         else *changed = ImGui::SliderInt(Label(n).c_str(), v, n.i("min"), n.i("max", 100), fmt);
         break; }
-    case T_DragFloat: *changed = ImGui::DragFloat(Label(n).c_str(), Float(P, n.s("var")), n.f("speed", 0.1f), n.f("min"), n.f("max"), SafeFmt(n.s("fmt"), false, "%.2f")); break;
-    case T_DragInt: *changed = ImGui::DragInt(Label(n).c_str(), Int(P, n.s("var")), n.f("speed", 1.0f), n.i("min"), n.i("max"), SafeFmt(n.s("fmt"), true, "%d")); break;
-    case T_InputText: { std::string* v = String(P, n.s("var")); int cap = n.i("maxLen", 128); if (cap < 2) cap = 2; if (cap > 4096) cap = 4096;
+    case T_DragFloat: *changed = ImGui::DragFloat(Label(n).c_str(), Float(P, n.var()), n.f("speed", 0.1f), n.f("min"), n.f("max"), SafeFmt(n.s("fmt"), false, "%.2f")); break;
+    case T_DragInt: *changed = ImGui::DragInt(Label(n).c_str(), Int(P, n.var()), n.f("speed", 1.0f), n.i("min"), n.i("max"), SafeFmt(n.s("fmt"), true, "%d")); break;
+    case T_InputText: { std::string* v = String(P, n.var()); int cap = n.i("maxLen", 128); if (cap < 2) cap = 2; if (cap > 4096) cap = 4096;
         std::vector<char> buf((size_t)cap); snprintf(buf.data(), buf.size(), "%s", v->c_str());
         ImGuiInputTextFlags fl = n.b("password") ? ImGuiInputTextFlags_Password : 0; const char* hint = n.s("hint");
         if (n.b("multiline")) *changed = ImGui::InputTextMultiline(Label(n).c_str(), buf.data(), buf.size(), ImVec2(w, h), fl);
@@ -560,13 +485,13 @@ static void RenderWidget(Project* P, Node& n, bool* clicked, bool* changed, bool
         else *changed = ImGui::InputText(Label(n).c_str(), buf.data(), buf.size(), fl);
         if (*changed) *v = buf.data();
         break; }
-    case T_InputInt: *changed = ImGui::InputInt(Label(n).c_str(), Int(P, n.s("var")), n.i("step", 1)); break;
-    case T_InputFloat: *changed = ImGui::InputFloat(Label(n).c_str(), Float(P, n.s("var")), n.f("step"), 0.0f, SafeFmt(n.s("fmt"), false, "%.3f")); break;
+    case T_InputInt: *changed = ImGui::InputInt(Label(n).c_str(), Int(P, n.var()), n.i("step", 1)); break;
+    case T_InputFloat: *changed = ImGui::InputFloat(Label(n).c_str(), Float(P, n.var()), n.f("step"), 0.0f, SafeFmt(n.s("fmt"), false, "%.3f")); break;
     case T_Combo: { std::vector<std::string> it = Items(n); std::string z; for (size_t i = 0; i < it.size(); i++) { z += it[i]; z.push_back('\0'); } z.push_back('\0');
-        *changed = ImGui::Combo(Label(n).c_str(), Int(P, n.s("var")), z.c_str()); break; }
+        *changed = ImGui::Combo(Label(n).c_str(), Int(P, n.var()), z.c_str()); break; }
     case T_ListBox: { std::vector<std::string> it = Items(n); std::vector<const char*> ptrs; for (size_t i = 0; i < it.size(); i++) ptrs.push_back(it[i].c_str());
-        *changed = ImGui::ListBox(Label(n).c_str(), Int(P, n.s("var")), ptrs.empty() ? 0 : &ptrs[0], (int)ptrs.size(), n.i("rows", 4)); break; }
-    case T_ColorEdit: { float* c = Color(P, n.s("var")); ImGuiColorEditFlags fl = 0; if (n.b("noInputs")) fl |= ImGuiColorEditFlags_NoInputs; if (n.b("noLabel")) fl |= ImGuiColorEditFlags_NoLabel; bool alpha = n.b("alphaCh", true);
+        *changed = ImGui::ListBox(Label(n).c_str(), Int(P, n.var()), ptrs.empty() ? 0 : &ptrs[0], (int)ptrs.size(), n.i("rows", 4)); break; }
+    case T_ColorEdit: { float* c = Color(P, n.var()); ImGuiColorEditFlags fl = 0; if (n.b("noInputs")) fl |= ImGuiColorEditFlags_NoInputs; if (n.b("noLabel")) fl |= ImGuiColorEditFlags_NoLabel; bool alpha = n.b("alphaCh", true);
         if (alpha) fl |= ImGuiColorEditFlags_AlphaBar;
         if (n.b("picker")) *changed = alpha ? ImGui::ColorPicker4(Label(n).c_str(), c, fl) : ImGui::ColorPicker3(Label(n).c_str(), c, fl);
         else *changed = alpha ? ImGui::ColorEdit4(Label(n).c_str(), c, fl) : ImGui::ColorEdit3(Label(n).c_str(), c, fl);
@@ -579,7 +504,7 @@ static void RenderWidget(Project* P, Node& n, bool* clicked, bool* changed, bool
     case T_Spacing: ImGui::Spacing(); break;
     case T_Dummy: ImGui::Dummy(ImVec2(w < 1 ? 1 : w, h < 1 ? 1 : h)); break;
     case T_NewLine: ImGui::NewLine(); break;
-    case T_Selectable: { bool* v = Bool(P, n.s("var")); *changed = ImGui::Selectable(Label(n).c_str(), v, 0, ImVec2(w, h)); break; }
+    case T_Selectable: { bool* v = Bool(P, n.var()); *changed = ImGui::Selectable(Label(n).c_str(), v, 0, ImVec2(w, h)); break; }
     case T_Image: { int iw = 0, ih = 0; ImTextureID tex = (ImTextureID)0; const char* src = n.s("src");
         if (*src && P->host.loadImage) tex = P->host.loadImage(src, &iw, &ih);
         ImVec2 sz(w > 0 ? w : (iw > 0 ? (float)iw : 64.0f), h > 0 ? h : (ih > 0 ? (float)ih : 64.0f));
@@ -589,7 +514,7 @@ static void RenderWidget(Project* P, Node& n, bool* clicked, bool* changed, bool
         else { dl->AddRectFilled(a, b, IM_COL32(120, 120, 140, 60), n.f("rounding")); dl->AddRect(a, b, IM_COL32(160, 160, 180, 140), n.f("rounding")); dl->AddLine(a, b, IM_COL32(160, 160, 180, 90)); dl->AddLine(ImVec2(b.x, a.y), ImVec2(a.x, b.y), IM_COL32(160, 160, 180, 90)); }
         break; }
     case T_Segmented: { std::vector<std::string> it = Items(n); std::vector<const char*> ptrs; for (size_t i = 0; i < it.size(); i++) ptrs.push_back(it[i].c_str());
-        *changed = ImX::Segmented(n.id.c_str(), Int(P, n.s("var")), ptrs.empty() ? 0 : &ptrs[0], (int)ptrs.size(), ImVec2(w, h), n.col("accent", 0)); break; }
+        *changed = ImX::Segmented(n.id.c_str(), Int(P, n.var()), ptrs.empty() ? 0 : &ptrs[0], (int)ptrs.size(), ImVec2(w, h), n.col("accent", 0)); break; }
     case T_Spinner: ImX::Spinner(n.id.c_str(), n.f("radius", 10.0f), n.f("thick", 3.0f), n.col("color", 0), n.f("speed", 1.0f)); break;
     case T_Badge: ImX::Badge(Subst(P, n.s("text", "NEW")).c_str(), n.col("bg", 0), n.col("fg", 0), n.f("rounding", -1.0f)); break;
     case T_Plot: { float vals[64]; int cnt = n.i("count", 48); if (cnt < 2) cnt = 2; if (cnt > 64) cnt = 64; int src = n.i("source"); float tm = (float)ImGui::GetTime() * n.f("speed", 1.0f);
@@ -608,7 +533,7 @@ static void RenderWidget(Project* P, Node& n, bool* clicked, bool* changed, bool
         if (P->edit) { float aw = ImGui::GetContentRegionAvail().x; if (b.y - a.y < 4.0f) { ImGui::TextDisabled("</> %s", n.s("label", "code")); RecItem(P, n); } else Rec(P, n, a, ImVec2(a.x + aw, b.y)); *recorded = true; }
         break; }
     case T_Group: ImGui::BeginGroup(); RenderChildren(P, n); ImGui::EndGroup(); break;
-    case T_Row: { ImGui::BeginGroup(); float sp = n.f("spacing", -1.0f); for (size_t i = 0; i < n.ch.size(); i++) RenderNode(P, n.ch[i], i == 0 ? 1 : 2, sp); ImGui::EndGroup(); break; }
+    case T_Row: { ImGui::BeginGroup(); float sp = n.f("spacing", -1.0f); bool first = true; for (size_t i = 0; i < n.ch.size(); i++) if (RenderNode(P, n.ch[i], first ? 1 : 2, sp)) first = false; ImGui::EndGroup(); break; }
     case T_Child: { ImGuiWindowFlags fl = 0; if (n.b("noScrollbar")) fl |= ImGuiWindowFlags_NoScrollbar; if (n.b("hScroll")) fl |= ImGuiWindowFlags_HorizontalScrollbar;
         ImGui::BeginChild(n.id.c_str(), ImVec2(w, h), n.b("border", true), fl); RenderChildren(P, n); ImGui::EndChild(); break; }
     case T_TabBar: { ImGuiTabBarFlags fl = 0; if (n.b("reorder")) fl |= ImGuiTabBarFlags_Reorderable; if (n.b("scroll")) fl |= ImGuiTabBarFlags_FittingPolicyScroll;
@@ -622,10 +547,10 @@ static void RenderWidget(Project* P, Node& n, bool* clicked, bool* changed, bool
             ImGui::EndTabBar(); }
         if (P->edit) { ImVec2 b = ImGui::GetCursorScreenPos(); Rec(P, n, a, ImVec2(a.x + ImGui::GetContentRegionAvail().x, b.y)); *recorded = true; }
         break; }
-    case T_NavTabs: { int* sel = Int(P, n.s("var")); bool vert = n.b("vertical", true);
+    case T_NavTabs: { int* sel = Int(P, n.var()); bool vert = n.b("vertical", true);
         ImX::NavStyle st; st.kind = n.i("navKind"); st.accent = n.col("accent", 0); st.rounding = n.f("rounding", -1.0f); st.dur = n.f("dur", 0.22f); st.itemHeight = n.f("itemH"); st.ease = n.ease("ease");
         ImGui::BeginGroup();
-        ImX::BeginNav((n.id + "_nav").c_str(), vert, n.f("navSize", vert ? 140.0f : 0.0f), st);
+        ImX::BeginNav((n.id + "_nav").c_str(), vert, vert ? n.f("navSize", 140.0f) : n.f("navH", 0.0f), st);
         int count = 0;
         for (size_t i = 0; i < n.ch.size(); i++) { Node& c = n.ch[i]; if (c.t != T_Page) continue;
             if (ImX::NavItem(Label(c).c_str(), *sel == count)) { *sel = count; *changed = true; }
@@ -666,9 +591,9 @@ static void RenderWidget(Project* P, Node& n, bool* clicked, bool* changed, bool
     }
 }
 
-static void RenderNode(Project* P, Node& n, int row_mode, float row_spacing) {
-    if (n.t == T_Window || n.t == T_TabItem || n.t == T_Page || n.t == T_Unknown) return;
-    if (!P->edit && !EvalCond(P, n.s("cond"))) return;
+static bool RenderNode(Project* P, Node& n, int row_mode, float row_spacing) {
+    if (n.t == T_Window || n.t == T_TabItem || n.t == T_Page || n.t == T_Unknown) return false;
+    if (!P->edit && !EvalCond(P, n.s("cond"))) return false;
     float gap = n.f("gapTop"); if (gap > 0 && row_mode == 0) ImGui::Dummy(ImVec2(1, gap));
     if (row_mode == 2) ImGui::SameLine(0.0f, row_spacing);
     else if (row_mode == 0 && n.b("sameLine")) ImGui::SameLine(n.f("slOffset"), n.f("slSpacing", -1.0f));
@@ -696,6 +621,7 @@ static void RenderNode(Project* P, Node& n, int row_mode, float row_spacing) {
     if (disabled) ImGui::EndDisabled();
     PopStyle(colors, vars, font);
     if (indent != 0) ImGui::Unindent(indent);
+    return true;
 }
 
 static void RenderWindow(Project* P, Node& n) {
@@ -710,8 +636,9 @@ static void RenderWindow(Project* P, Node& n) {
     if (n.b("noCollapse")) fl |= ImGuiWindowFlags_NoCollapse; if (n.b("noScrollbar")) fl |= ImGuiWindowFlags_NoScrollbar; if (n.b("autoResize")) fl |= ImGuiWindowFlags_AlwaysAutoResize;
     if (n.b("noBackground")) fl |= ImGuiWindowFlags_NoBackground; if (n.b("noBringToFront")) fl |= ImGuiWindowFlags_NoBringToFrontOnFocus;
     for (size_t i = 0; i < n.ch.size(); i++) if (n.ch[i].t == T_MenuBar) fl |= ImGuiWindowFlags_MenuBar;
+    if (n.b("center") && !P->edit) { ImVec2 ds = ImGui::GetIO().DisplaySize; ImGui::SetNextWindowPos(ImVec2(ds.x * 0.5f, ds.y * 0.5f), geom_changed ? ImGuiCond_Always : ImGuiCond_Appearing, ImVec2(0.5f, 0.5f)); }
+    else if (geom_changed || P->edit) ImGui::SetNextWindowPos(ImVec2(x, y), ImGuiCond_Always);
     if (geom_changed || P->edit) {
-        ImGui::SetNextWindowPos(ImVec2(x, y), ImGuiCond_Always);
         if (!(fl & ImGuiWindowFlags_AlwaysAutoResize)) ImGui::SetNextWindowSize(ImVec2(w < 8 ? 8 : w, h < 8 ? 8 : h), ImGuiCond_Always);
         if (P->edit) ImGui::SetNextWindowCollapsed(false, ImGuiCond_Always);
         n.geomInit = true; n.gx = x; n.gy = y; n.gw = w; n.gh = h;
@@ -736,6 +663,7 @@ static void RenderWindow(Project* P, Node& n) {
 
 void Render(Project* p) {
     p->rects.clear();
+    if (p->touchScroll && !p->edit) ImX::TouchScroll();
 #ifdef IMFORGE_LUA
     if (p->L) {
         if (!p->luaInit) { p->luaInit = true; if (!p->luaGlobal.empty() && ImXLua::Run(p->L, "global", p->luaGlobal.c_str())) ImXLua::CallGlobal(p->L, "init"); }
@@ -751,6 +679,16 @@ void Render(Project* p) {
     }
     ImX::RenderNotifications();
 }
+
+// ============================================================ style tables
+int StyleFieldCount() { return (int)IM_ARRAYSIZE(kStyleFields); }
+const char* StyleFieldName(int i) { return kStyleFields[i].name; }
+int StyleFieldComponents(int i) { return kStyleFields[i].count; }
+float* StyleFieldPtr(ImGuiStyle* style, int i) { return (float*)((char*)style + kStyleFields[i].offset); }
+int StyleFieldMinVersion(int i) { return strncmp(kStyleFields[i].name, "SeparatorText", 13) == 0 ? 18920 : 0; }
+int StyleVarCount() { return (int)IM_ARRAYSIZE(kStyleVars); }
+const char* StyleVarName(int i) { return kStyleVars[i].name; }
+int StyleVarComponents(int i) { return kStyleVars[i].count; }
 
 // ============================================================ editor support
 void SetEditMode(Project* p, bool edit) { p->edit = edit; }
