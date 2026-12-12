@@ -1,0 +1,50 @@
+{"format":"imforge/1","name":"Demo","canvas":{"w":1280,"h":720,"bg":"#14161cff","bgKind":1},
+"fonts":[{"id":"f1","name":"Roboto","file":"Roboto-Medium.ttf","size":17,"cyr":true},{"id":"f2","name":"Big","file":"Roboto-Medium.ttf","size":26,"cyr":true}],"defFont":"f1",
+"vars":[{"name":"menu_open","type":"bool","val":true},{"name":"aim","type":"bool","val":true},{"name":"esp","type":"bool","val":false},{"name":"fov","type":"float","val":90},{"name":"smooth","type":"int","val":4},
+{"name":"tab","type":"int","val":0},{"name":"bone","type":"int","val":1},{"name":"col","type":"color","val":"#4f8cffff"},{"name":"nick","type":"string","val":"Игрок"},{"name":"mode","type":"int","val":1}],
+"theme":{"base":"dark","colors":{"WindowBg":"#161821f2","CheckMark":"#5b8cffff","SliderGrab":"#5b8cffff","SliderGrabActive":"#b45cffff","Button":"#2a3350ff","ButtonHovered":"#3b4a78ff","ButtonActive":"#5b8cffff","FrameBg":"#23273aff","TitleBgActive":"#1c2030ff","PlotHistogram":"#5b8cffff"},
+"style":{"WindowRounding":12,"FrameRounding":7,"ChildRounding":9,"GrabRounding":7,"WindowPadding":[14,14],"FramePadding":[10,7],"ItemSpacing":[9,9],"WindowBorderSize":0},
+"anim":{"on":true,"smooth":true,"hoverDur":0.18,"ease":"outCubic","hoverScale":1.0,"pressScale":0.97}},
+"code":{"lua":"local t=0\nfunction frame()\n t=t+imgui.getDeltaTime()\nend\n"},
+"nodes":[
+{"id":"w1","type":"Window","p":{"title":"ImForge Demo","x":60,"y":50,"w":620,"h":440,"noCollapse":true,"openVar":"menu_open","wfxOpen":2,"wfxShadow":true,"wfxBorder":true,"wfxParticles":true,"wfxTopLine":true,"wfxGrad":true,"wfxGradA":"#1b1e30ff","wfxGradB":"#11131bff"},"ch":[
+ {"id":"nav","type":"NavTabs","p":{"var":"tab","vertical":true,"navSize":150,"pageAnim":3},"ch":[
+  {"id":"pg1","type":"Page","p":{"label":"Аимбот"},"ch":[
+    {"id":"t0","type":"Text","p":{"text":"Настройки аима","tfx":1,"tfxA":"#5b8cffff","tfxB":"#d05cffff","font":"f2"}},
+    {"id":"tg1","type":"Toggle","p":{"label":"Включить аимбот","var":"aim"}},
+    {"id":"cb1","type":"Checkbox","p":{"label":"ESP боксы","var":"esp","variant":1}},
+    {"id":"s1","type":"SliderFloat","p":{"label":"FOV","var":"fov","min":0,"max":180,"variant":1,"w":-1,"fmt":"%.0f°","colA":"#5b8cffff","colB":"#d05cffff"}},
+    {"id":"s2","type":"SliderInt","p":{"label":"Сглаживание","var":"smooth","min":1,"max":10,"w":220}},
+    {"id":"sg","type":"Segmented","p":{"var":"bone","items":["Голова","Шея","Тело"],"w":-1}},
+    {"id":"cmb","type":"Combo","p":{"label":"Режим","var":"mode","items":["Legit","Rage","Silent"],"w":180}},
+    {"id":"row","type":"Row","p":{},"ch":[
+      {"id":"b1","type":"Button","p":{"label":"Применить","variant":2,"colA":"#5b8cffff","colB":"#d05cffff","w":150,"h":36,"actNotify":"FOV = {fov:%.0f}","actNotifyKind":1,"fxOn":true,"fxGlow":true,"fxGlowHover":true,"fxPressScale":0.95}},
+      {"id":"b2","type":"Button","p":{"label":"Сброс","variant":3,"w":100,"h":36,"onClickLua":"vars.fov = 90 notify('reset','warning')"}},
+      {"id":"sp","type":"Spinner","p":{}} ,{"id":"bd","type":"Badge","p":{"text":"PRO"}}]},
+    {"id":"pr","type":"Progress","p":{"variant":1,"value":0.7,"stripes":true,"colA":"#5b8cffff","colB":"#d05cffff","h":10}},
+    {"id":"code1","type":"Code","p":{"label":"lua","lua":"local x,y = imgui.getCursorScreenPos()\ndraw.gradient(x,y,x+200,y+6,rgba(255,80,80),rgba(255,200,60),0,3)\nimgui.dummy(200,8)\nimgui.text('Lua: fov=' .. string.format('%.1f', vars.fov))"}}
+  ]},
+  {"id":"pg2","type":"Page","p":{"label":"Визуалы"},"ch":[
+    {"id":"ce","type":"ColorEdit","p":{"label":"Цвет ESP","var":"col"}},
+    {"id":"in","type":"InputText","p":{"label":"Ник","var":"nick","hint":"имя"}},
+    {"id":"hd","type":"Header","p":{"label":"Дополнительно"},"ch":[{"id":"tx2","type":"Text","p":{"text":"Привет, {nick}!","kind":1}},{"id":"pl","type":"Plot","p":{"label":"fps","w":-1,"h":50}}]},
+    {"id":"tb","type":"Table","p":{"columns":2,"items":["Опция","Значение"],"rowBg":true},"ch":[{"id":"c1","type":"Text","p":{"text":"FOV"}},{"id":"c2","type":"Text","p":{"text":"{fov:%.1f}"}},{"id":"c3","type":"Text","p":{"text":"Aim"}},{"id":"c4","type":"Text","p":{"text":"{aim}"}}]}
+  ]},
+  {"id":"pg3","type":"Page","p":{"label":"Настройки"},"ch":[{"id":"t9","type":"Text","p":{"text":"Rainbow text effect","tfx":2}},{"id":"t10","type":"Text","p":{"text":"Wave text effect","tfx":6}},{"id":"t11","type":"Text","p":{"text":"Glow text","tfx":3,"tfxB":"#5b8cffff"}}]}
+ ]}
+]},
+{"id":"w2","type":"Window","p":{"title":"Стандартные","x":720,"y":60,"w":380,"h":420},"ch":[
+ {"id":"tbar","type":"TabBar","p":{},"ch":[
+  {"id":"ti1","type":"TabItem","p":{"label":"Main"},"ch":[
+    {"id":"x1","type":"Checkbox","p":{"label":"Обычный чекбокс","var":"esp"}},
+    {"id":"x2","type":"SliderFloat","p":{"label":"fov","var":"fov","min":0,"max":180}},
+    {"id":"x3","type":"Button","p":{"label":"Кнопка"}},{"id":"x4","type":"Button","p":{"label":"Outline","variant":3,"sameLine":true}},{"id":"x5","type":"Button","p":{"label":"Ghost","variant":4,"sameLine":true}},
+    {"id":"x6","type":"Separator","p":{"text":"Раздел"}},
+    {"id":"x7","type":"Radio","p":{"label":"A","var":"mode","value":0}},{"id":"x8","type":"Radio","p":{"label":"B","var":"mode","value":1,"sameLine":true}},
+    {"id":"x9","type":"Draw","p":{"w":200,"h":50,"shapes":[{"k":"grad","x":0,"y":0,"x2":200,"y2":50,"col":"#ff5b5bff","col2":"#5b8cffff","round":10},{"k":"text","x":12,"y":14,"col":"#ffffffff","text":"Draw node"}]}},
+    {"id":"x10","type":"Image","p":{"w":48,"h":48,"rounding":8}}
+  ]},
+  {"id":"ti2","type":"TabItem","p":{"label":"Other"},"ch":[{"id":"y1","type":"Text","p":{"text":"second tab"}}]}
+ ]}
+]}
+]}

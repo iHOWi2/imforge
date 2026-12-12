@@ -1,0 +1,9 @@
+/build/
+*.o
+*.apk
+!/release/*.apk
+*.idsig
+/app/signing/*.pk8
+/app/signing/*.pem
+/app/signing/*.jks
+.DS_Store
