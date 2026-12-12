@@ -7,7 +7,7 @@ imgui=${1:-$root/third_party/imgui}
 tag=$(basename "$imgui"); out=$root/build/tests/$tag; mkdir -p "$out/obj" "$out/cg" "$root/build/bundle/bundle/runtime" "$root/build/bundle/bundle/templates"
 cp native/imx.h native/imx_lua.h native/imforge_runtime.h native/imforge_runtime.cpp native/imforge_json.h build/bundle/bundle/runtime/
 cp export_templates/* build/bundle/bundle/templates/
-W="-Wall -Wextra -Wno-missing-field-initializers -Wno-misleading-indentation -Wno-unused-parameter"
+W="-Wall -Wextra -Wno-missing-field-initializers -Wno-unused-parameter -Wno-misleading-indentation"
 objs=""
 for f in imgui imgui_draw imgui_tables imgui_widgets; do o=$out/obj/$f.o; [ -f "$o" ] || g++ -O1 -c -I"$imgui" "$imgui/$f.cpp" -o "$o"; objs="$objs $o"; done
 luao=""
@@ -24,7 +24,7 @@ for zip in "$out"/cg/*.zip; do
     n=$(basename "$zip" .zip); d=$out/cg/$n; mkdir -p "$d"; (cd "$d" && unzip -qo "$zip")
     src=$(ls -d "$d"/*/src); proj=$(ls "$d"/*/project.imforge.json); defs=""
     case $n in *b) defs="-DNS=MyMenu -DFILE_FONTS" ;; esac
-    if g++ -std=c++11 -O1 $W $defs -I"$src" -I"$imgui" -Inative -Ithird_party/lua/src "$src/menu.cpp" tests/export_main.cpp "$out/obj/runtime.o" $objs $luao -o "$d/parity" -ldl -lm 2>"$d/build.log"; then
+    if g++ -std=c++11 -O1 -Wall -Wextra $defs -I"$src" -I"$imgui" -Inative -Ithird_party/lua/src "$src/menu.cpp" tests/export_main.cpp "$out/obj/runtime.o" $objs $luao -o "$d/parity" -ldl -lm 2>"$d/build.log"; then
         if [ -s "$d/build.log" ]; then echo "$n: compiler warnings:"; head -5 "$d/build.log"; fail=1; fi
         if res=$("$d/parity" "$proj" "$(dirname "$proj")/assets/" 2>"$d/run.log"); then echo "$n: $(echo "$res" | tail -1) ($(echo "$res" | head -1 | cut -d'|' -f1))"; else echo "$n: $res"; head -5 "$d/run.log"; fail=1; fi
     else echo "$n: BUILD FAILED"; grep -E "error" "$d/build.log" | head -8; fail=1; fi

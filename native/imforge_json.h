@@ -55,12 +55,14 @@ struct JParser {
         else { s.push_back((char)(0xF0 | (c >> 18))); s.push_back((char)(0x80 | ((c >> 12) & 0x3F))); s.push_back((char)(0x80 | ((c >> 6) & 0x3F))); s.push_back((char)(0x80 | (c & 0x3F))); }
     }
     bool hex4(unsigned* out) {
-        if (end - p < 4) return false; unsigned v = 0;
+        if (end - p < 4) return false;
+        unsigned v = 0;
         for (int i = 0; i < 4; i++) { char c = *p++; v <<= 4; if (c >= '0' && c <= '9') v |= (unsigned)(c - '0'); else if (c >= 'a' && c <= 'f') v |= (unsigned)(c - 'a' + 10); else if (c >= 'A' && c <= 'F') v |= (unsigned)(c - 'A' + 10); else return false; }
         *out = v; return true;
     }
     bool string(std::string& s) {
-        if (p >= end || *p != '"') return fail("expected string"); p++;
+        if (p >= end || *p != '"') return fail("expected string");
+        p++;
         while (p < end && *p != '"') {
             if (*p == '\\') {
                 p++; if (p >= end) return fail("bad escape");
@@ -75,7 +77,8 @@ struct JParser {
                 }
             } else s.push_back(*p++);
         }
-        if (p >= end) return fail("unterminated string"); p++; return true;
+        if (p >= end) return fail("unterminated string");
+        p++; return true;
     }
     bool value(JVal& v) {
         if (++depth > 256) return fail("too deep");

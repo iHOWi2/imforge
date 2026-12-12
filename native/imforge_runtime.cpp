@@ -260,7 +260,8 @@ void ApplyTheme(Project* p) {
         else if (v->t == JVal::Arr && v->a.size() >= 2) { dst[0] = (float)v->a[0].n; dst[1] = (float)v->a[1].n; }
     }
     if (st.Alpha < 0.05f) st.Alpha = 0.05f;
-    if (st.WindowMinSize.x < 1) st.WindowMinSize.x = 1; if (st.WindowMinSize.y < 1) st.WindowMinSize.y = 1;
+    if (st.WindowMinSize.x < 1) st.WindowMinSize.x = 1;
+    if (st.WindowMinSize.y < 1) st.WindowMinSize.y = 1;
     if (st.CurveTessellationTol < 0.1f) st.CurveTessellationTol = 0.1f;
     if (st.CircleTessellationMaxError < 0.1f) st.CircleTessellationMaxError = 0.1f;
     ImGui::GetStyle() = st;
@@ -279,7 +280,8 @@ struct Expr {
         if (isalpha((unsigned char)*p) || *p == '_') {
             const char* s = p; while (isalnum((unsigned char)*p) || *p == '_') p++;
             std::string name(s, (size_t)(p - s));
-            if (name == "true") return 1; if (name == "false") return 0;
+            if (name == "true") return 1;
+            if (name == "false") return 0;
             std::map<std::string, Var>::iterator it = P->vars.find(name);
             if (it == P->vars.end()) return 0;
             Var& v = it->second;
@@ -557,7 +559,8 @@ static void RenderWidget(Project* P, Node& n, bool* clicked, bool* changed, bool
             RecItem(P, c); if (P->edit && c.reveal) *sel = count; count++; }
         ImX::EndNav();
         if (vert) ImGui::SameLine();
-        if (*sel < 0) *sel = 0; if (*sel >= count && count > 0) *sel = count - 1;
+        if (*sel < 0) *sel = 0;
+        if (*sel >= count && count > 0) *sel = count - 1;
         ImGui::BeginChild((n.id + "_page").c_str(), ImVec2(0, 0), n.b("pageBorder"));
         count = 0;
         for (size_t i = 0; i < n.ch.size(); i++) { Node& c = n.ch[i]; if (c.t != T_Page) continue; if (count++ == *sel) RenderChildren(P, c); }
@@ -570,7 +573,10 @@ static void RenderWidget(Project* P, Node& n, bool* clicked, bool* changed, bool
     case T_Tree: { if (P->edit && n.reveal) ImGui::SetNextItemOpen(true); else ImGui::SetNextItemOpen(n.b("open", true), ImGuiCond_Once);
         bool open = ImGui::TreeNodeEx(Label(n).c_str(), n.b("framed") ? ImGuiTreeNodeFlags_Framed : 0); RecItem(P, n); *recorded = true; if (open) { RenderChildren(P, n); ImGui::TreePop(); } break; }
     case T_Table: { int cols = n.i("columns", 2); if (cols < 1) cols = 1; if (cols > 32) cols = 32; ImGuiTableFlags fl = 0;
-        if (n.b("borders", true)) fl |= ImGuiTableFlags_Borders; if (n.b("rowBg")) fl |= ImGuiTableFlags_RowBg; if (n.b("resizable")) fl |= ImGuiTableFlags_Resizable; if (n.b("stretch", true)) fl |= ImGuiTableFlags_SizingStretchSame;
+        if (n.b("borders", true)) fl |= ImGuiTableFlags_Borders;
+        if (n.b("rowBg")) fl |= ImGuiTableFlags_RowBg;
+        if (n.b("resizable")) fl |= ImGuiTableFlags_Resizable;
+        if (n.b("stretch", true)) fl |= ImGuiTableFlags_SizingStretchSame;
         if (ImGui::BeginTable(n.id.c_str(), cols, fl, ImVec2(w, 0))) {
             std::vector<std::string> hd = Items(n);
             if (!hd.empty()) { for (int i = 0; i < cols; i++) ImGui::TableSetupColumn(i < (int)hd.size() ? hd[(size_t)i].c_str() : ""); ImGui::TableHeadersRow(); }
@@ -632,9 +638,14 @@ static void RenderWindow(Project* P, Node& n) {
     float x = n.f("x", 60), y = n.f("y", 60), w = n.f("w", 360), h = n.f("h", 300);
     bool geom_changed = !n.geomInit || n.gx != x || n.gy != y || n.gw != w || n.gh != h;
     ImGuiWindowFlags fl = ImGuiWindowFlags_NoSavedSettings;
-    if (n.b("noTitleBar")) fl |= ImGuiWindowFlags_NoTitleBar; if (n.b("noResize")) fl |= ImGuiWindowFlags_NoResize; if (n.b("noMove")) fl |= ImGuiWindowFlags_NoMove;
-    if (n.b("noCollapse")) fl |= ImGuiWindowFlags_NoCollapse; if (n.b("noScrollbar")) fl |= ImGuiWindowFlags_NoScrollbar; if (n.b("autoResize")) fl |= ImGuiWindowFlags_AlwaysAutoResize;
-    if (n.b("noBackground")) fl |= ImGuiWindowFlags_NoBackground; if (n.b("noBringToFront")) fl |= ImGuiWindowFlags_NoBringToFrontOnFocus;
+    if (n.b("noTitleBar")) fl |= ImGuiWindowFlags_NoTitleBar;
+    if (n.b("noResize")) fl |= ImGuiWindowFlags_NoResize;
+    if (n.b("noMove")) fl |= ImGuiWindowFlags_NoMove;
+    if (n.b("noCollapse")) fl |= ImGuiWindowFlags_NoCollapse;
+    if (n.b("noScrollbar")) fl |= ImGuiWindowFlags_NoScrollbar;
+    if (n.b("autoResize")) fl |= ImGuiWindowFlags_AlwaysAutoResize;
+    if (n.b("noBackground")) fl |= ImGuiWindowFlags_NoBackground;
+    if (n.b("noBringToFront")) fl |= ImGuiWindowFlags_NoBringToFrontOnFocus;
     for (size_t i = 0; i < n.ch.size(); i++) if (n.ch[i].t == T_MenuBar) fl |= ImGuiWindowFlags_MenuBar;
     if (n.b("center") && !P->edit) { ImVec2 ds = ImGui::GetIO().DisplaySize; ImGui::SetNextWindowPos(ImVec2(ds.x * 0.5f, ds.y * 0.5f), geom_changed ? ImGuiCond_Always : ImGuiCond_Appearing, ImVec2(0.5f, 0.5f)); }
     else if (geom_changed || P->edit) ImGui::SetNextWindowPos(ImVec2(x, y), ImGuiCond_Always);
@@ -726,8 +737,12 @@ static Node* FindNode(std::vector<Node>& nodes, const char* id) {
 bool GetNodeGeom(Project* p, const char* node_id, float* x, float* y, float* w, float* h, bool* is_window, bool* is_abs) {
     Node* n = FindNode(p->nodes, node_id); if (!n) return false;
     bool win = n->t == T_Window;
-    if (x) *x = n->f("x", win ? 60.0f : 0.0f); if (y) *y = n->f("y", win ? 60.0f : 0.0f); if (w) *w = n->f("w", win ? 360.0f : 0.0f); if (h) *h = n->f("h", win ? 300.0f : 0.0f);
-    if (is_window) *is_window = win; if (is_abs) *is_abs = n->b("posAbs");
+    if (x) *x = n->f("x", win ? 60.0f : 0.0f);
+    if (y) *y = n->f("y", win ? 60.0f : 0.0f);
+    if (w) *w = n->f("w", win ? 360.0f : 0.0f);
+    if (h) *h = n->f("h", win ? 300.0f : 0.0f);
+    if (is_window) *is_window = win;
+    if (is_abs) *is_abs = n->b("posAbs");
     return true;
 }
 void SetNodeGeom(Project* p, const char* node_id, float x, float y, float w, float h) {

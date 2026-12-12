@@ -14,6 +14,15 @@ extern "C" {
 #include <map>
 #include <vector>
 
+// Many bindings take no arguments and do not touch the Lua state.
+#if defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-parameter"
+#elif defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(disable: 4100)
+#endif
+
 namespace ImXLua {
 
 enum VarType { Var_Bool = 0, Var_Int, Var_Float, Var_CString, Var_Color, Var_StdString };
@@ -278,3 +287,9 @@ inline bool CallGlobal(lua_State* L, const char* fn) {
 }
 
 } // namespace ImXLua
+
+#if defined(__GNUC__)
+#pragma GCC diagnostic pop
+#elif defined(_MSC_VER)
+#pragma warning(pop)
+#endif

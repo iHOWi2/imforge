@@ -1,378 +1,259 @@
 package io.imforge.editor;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.DialogInterface;
 import android.content.Intent;
-import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
 import android.content.res.AssetManager;
 import android.database.Cursor;
+import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.OpenableColumns;
-import android.view.View;
-import android.view.ViewGroup;
+import android.text.InputType;
+import android.util.Log;
+import android.view.Gravity;
 import android.view.WindowManager;
-import android.view.inputmethod.InputMethodManager;
-import android.webkit.ConsoleMessage;
-import android.webkit.JavascriptInterface;
-import android.webkit.ValueCallback;
-import android.webkit.WebChromeClient;
-import android.webkit.WebSettings;
-import android.webkit.WebView;
-import android.webkit.WebViewClient;
-import android.widget.FrameLayout;
+import android.widget.EditText;
 import android.widget.Toast;
-import java.io.ByteArrayOutputStream;
+
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.nio.charset.StandardCharsets;
-import java.util.Arrays;
-import java.util.HashSet;
 import java.util.Locale;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipInputStream;
-import java.util.zip.ZipOutputStream;
-import org.json.JSONArray;
-import org.json.JSONObject;
 
-/** Hosts the web UI (assets/www) on top of the native ImGui preview and gives it files, zip export and import. */
-public final class MainActivity extends Activity implements PreviewView.Events {
-    private static final int REQ_EXPORT = 1, REQ_IMPORT = 2, REQ_ASSET = 3;
+/**
+ * Hosts the editor: one GL view drawn by the C++ core, plus the things only Android can do for it
+ * (keyboard, file pickers, sharing, clipboard). The core asks for them with short text commands, see editor/app.h.
+ */
+public final class MainActivity extends Activity implements EditorView.Host {
+    private static final String TAG = "ImForge";
+    private static final int REQ_PICK = 1, REQ_SAVE = 2;
     private static final long MAX_IMPORT = 64L * 1024 * 1024;
-    private WebView web;
-    private PreviewView preview;
-    private File projectsDir, assetsDir, builtinDir, pendingZip;
-    private String pendingAssetKind = "font";
-    private volatile boolean pageReady;
+
+    private EditorView view;
+    private ClipboardManager clipboard;
+    private String pickKind = "project", savePath, saveName;
+    private final ClipboardManager.OnPrimaryClipChangedListener clipListener = new ClipboardManager.OnPrimaryClipChangedListener() {
+        @Override public void onPrimaryClipChanged() { pushClipboard(); }
+    };
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        if (state != null) { pickKind = state.getString("pickKind", "project"); savePath = state.getString("savePath"); saveName = state.getString("saveName"); }
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
-        getWindow().setStatusBarColor(0xFF0C0D11);
-        getWindow().setNavigationBarColor(0xFF0C0D11);
-        projectsDir = new File(getFilesDir(), "projects");
-        assetsDir = new File(getFilesDir(), "assets");
-        builtinDir = new File(getFilesDir(), "builtin");
-        projectsDir.mkdirs(); assetsDir.mkdirs(); builtinDir.mkdirs();
-        extractBuiltinFonts();
+        getWindow().setStatusBarColor(0xFF0B0C10);
+        getWindow().setNavigationBarColor(0xFF0B0C10);
+        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
 
-        preview = new PreviewView(this, getFilesDir().getAbsolutePath(), this);
-        web = new WebView(this);
-        web.setBackgroundColor(0);
-        web.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        WebSettings s = web.getSettings();
-        s.setJavaScriptEnabled(true);
-        s.setDomStorageEnabled(true);
-        s.setAllowFileAccess(true);
-        s.setTextZoom(100);
-        s.setSupportZoom(false);
-        s.setMediaPlaybackRequiresUserGesture(false);
-        if ((getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0) WebView.setWebContentsDebuggingEnabled(true);
-        web.setWebViewClient(new WebViewClient() {
-            @Override public void onPageFinished(WebView view, String url) { pageReady = true; }
-            @Override public boolean shouldOverrideUrlLoading(WebView view, String url) {
-                if (url.startsWith("file:///android_asset/")) return false;
-                try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))); } catch (Exception ignored) { }
-                return true;
-            }
-        });
-        web.setWebChromeClient(new WebChromeClient() {
-            @Override public boolean onConsoleMessage(ConsoleMessage m) {
-                android.util.Log.i("ImForgeWeb", m.message() + " (" + m.sourceId() + ":" + m.lineNumber() + ")");
-                return true;
-            }
-        });
-        web.addJavascriptInterface(new Bridge(), "Host");
-
-        FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(0xFF0C0D11);
-        root.addView(preview, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        root.addView(web, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        setContentView(root);
-        web.loadUrl("file:///android_asset/www/index.html");
-        web.requestFocus();
+        File bundle = new File(getFilesDir(), "res"), data = new File(getFilesDir(), "data");
+        try { unpackAssets(bundle); } catch (IOException e) { Log.e(TAG, "cannot unpack the resources", e); Toast.makeText(this, "ImForge: " + e, Toast.LENGTH_LONG).show(); }
+        data.mkdirs();
+        Native.setLocale(Native.utf8(Locale.getDefault().toLanguageTag()));
+        Native.setNativeTextEditor(true);
+        view = new EditorView(this, this, data.getAbsolutePath(), bundle.getAbsolutePath());
+        setContentView(view);
+        clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        handleViewIntent(getIntent());
     }
-
-    @Override protected void onPause() { super.onPause(); callJs("IMF.onPause&&IMF.onPause()"); preview.onPause(); web.onPause(); }
-    @Override protected void onResume() { super.onResume(); preview.onResume(); web.onResume(); }
-    @Override protected void onDestroy() { web.destroy(); super.onDestroy(); }
-
-    @Override public void onBackPressed() {
-        if (!pageReady) { super.onBackPressed(); return; }
-        web.evaluateJavascript("(window.IMF&&IMF.onBack)?IMF.onBack():false", new ValueCallback<String>() {
-            @Override public void onReceiveValue(String v) { if (!"true".equals(v)) moveTaskToBack(true); }
-        });
+    @Override protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        out.putString("pickKind", pickKind); out.putString("savePath", savePath); out.putString("saveName", saveName);
     }
-
-    @Override public void onNativeEvents(final String json) { callJs("IMF.onNative(" + json + ")"); }
-
-    private void callJs(final String code) {
-        runOnUiThread(new Runnable() { @Override public void run() { if (pageReady) web.evaluateJavascript("try{" + code + "}catch(e){console.log('host call failed: '+e)}", null); } });
+    @Override protected void onNewIntent(Intent intent) { super.onNewIntent(intent); handleViewIntent(intent); }
+    @Override protected void onResume() {
+        super.onResume();
+        view.onResume();
+        if (clipboard != null) clipboard.addPrimaryClipChangedListener(clipListener);
     }
-    private void toast(final String msg) { runOnUiThread(new Runnable() { @Override public void run() { Toast.makeText(MainActivity.this, msg, Toast.LENGTH_LONG).show(); } }); }
+    @Override protected void onPause() {
+        if (clipboard != null) clipboard.removePrimaryClipChangedListener(clipListener);
+        Native.pause();
+        view.saveBlocking();
+        view.onPause();
+        super.onPause();
+    }
+    @Override public void onWindowFocusChanged(boolean focused) { super.onWindowFocusChanged(focused); if (focused) pushClipboard(); }
+    @Override public void onBackPressed() { if (!Native.back()) moveTaskToBack(true); }
 
-    // ---------------------------------------------------------------- files
-    private void extractBuiltinFonts() {
-        try {
-            String[] names = getAssets().list("fonts");
-            if (names == null) return;
-            for (String n : names) {
-                File out = new File(builtinDir, n);
-                if (out.length() > 0) continue;
-                try (InputStream in = getAssets().open("fonts/" + n); OutputStream os = new FileOutputStream(out)) { copy(in, os, Long.MAX_VALUE); }
-            }
-        } catch (IOException e) { android.util.Log.w("ImForge", "fonts: " + e); }
+    // ---- resources: the core reads plain files, so the APK's assets are copied out once per installed build
+    private void unpackAssets(File dir) throws IOException {
+        String stamp;
+        try { PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0); stamp = pi.versionName + "/" + pi.lastUpdateTime; } catch (Exception e) { stamp = "?"; }
+        File mark = new File(dir, ".stamp");
+        if (mark.isFile() && stamp.equals(readText(mark))) return;
+        deleteTree(dir);
+        copyAssetDir(getAssets(), "fonts", new File(dir, "fonts"));
+        copyAssetDir(getAssets(), "bundle", new File(dir, "bundle"));
+        FileOutputStream out = new FileOutputStream(mark);
+        try { out.write(Native.utf8(stamp)); } finally { out.close(); }
+    }
+    private static void copyAssetDir(AssetManager am, String path, File to) throws IOException {
+        String[] names = am.list(path);
+        if (names == null || names.length == 0) {          // a file
+            File parent = to.getParentFile(); if (parent != null) parent.mkdirs();
+            InputStream in = am.open(path);
+            try { OutputStream out = new FileOutputStream(to); try { copy(in, out, Long.MAX_VALUE); } finally { out.close(); } } finally { in.close(); }
+            return;
+        }
+        to.mkdirs();
+        for (String n : names) copyAssetDir(am, path + "/" + n, new File(to, n));
+    }
+    private static void deleteTree(File f) {
+        File[] list = f.listFiles();
+        if (list != null) for (File c : list) deleteTree(c);
+        f.delete();
+    }
+    private static String readText(File f) {
+        try { FileInputStream in = new FileInputStream(f); try { byte[] b = new byte[256]; int n = in.read(b); return n <= 0 ? "" : new String(b, 0, n, "UTF-8"); } finally { in.close(); } } catch (IOException e) { return ""; }
     }
     private static long copy(InputStream in, OutputStream out, long limit) throws IOException {
         byte[] buf = new byte[65536]; long total = 0; int n;
-        while ((n = in.read(buf)) > 0) { total += n; if (total > limit) throw new IOException("file is too large"); out.write(buf, 0, n); }
+        while ((n = in.read(buf)) > 0) { total += n; if (total > limit) throw new IOException("the file is too large"); out.write(buf, 0, n); }
         return total;
     }
-    private static byte[] readAll(InputStream in, long limit) throws IOException { ByteArrayOutputStream bo = new ByteArrayOutputStream(); copy(in, bo, limit); return bo.toByteArray(); }
-    /** Keeps letters, digits and a few safe characters: names come from the web UI and from imported archives. */
-    private static String safeName(String name) {
-        if (name == null) return "";
-        name = name.replace('\\', '/');
-        int slash = name.lastIndexOf('/');
-        if (slash >= 0) name = name.substring(slash + 1);
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < name.length() && sb.length() < 80; i++) {
-            char c = name.charAt(i);
-            sb.append(Character.isLetterOrDigit(c) || c == '-' || c == '_' || c == '.' || c == ' ' || c == '(' || c == ')' ? c : '_');
+
+    // ---- requests of the core
+    @Override public void onCommand(String c) {
+        int sp = c.indexOf(' ');
+        String op = sp < 0 ? c : c.substring(0, sp), arg = sp < 0 ? "" : c.substring(sp + 1);
+        try {
+            if (op.equals("kbd")) view.setKeyboard(arg.equals("2") ? 2 : arg.equals("1") ? 1 : 0);
+            else if (op.equals("clip")) { if (clipboard != null) clipboard.setPrimaryClip(ClipData.newPlainText("ImForge", arg)); }
+            else if (op.equals("pick")) pick(arg);
+            else if (op.equals("save")) { String[] p = splitTab(arg); save(p[0], p[1]); }
+            else if (op.equals("share")) { String[] p = splitTab(arg); share(p[0]); }
+            else if (op.equals("url")) startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(arg)));
+            else if (op.equals("edit")) { String[] p = splitTab(arg); editText(p[0], p[1]); }
+        } catch (Exception e) {       // no app for the intent, a provider that misbehaves...
+            Log.w(TAG, "command failed: " + op, e);
+            Toast.makeText(this, String.valueOf(e.getMessage()), Toast.LENGTH_LONG).show();
+            if (op.equals("save") || op.equals("share")) Native.fileSaved(false, Native.utf8(String.valueOf(e.getMessage())));
         }
-        String r = sb.toString().trim();
-        while (r.startsWith(".")) r = r.substring(1);
-        return r;
     }
-    private static boolean isAssetExt(String name) {
-        String n = name.toLowerCase(Locale.ROOT);
-        return n.endsWith(".ttf") || n.endsWith(".otf") || n.endsWith(".png") || n.endsWith(".jpg") || n.endsWith(".jpeg") || n.endsWith(".bmp");
+    private static String[] splitTab(String s) { int t = s.indexOf('\t'); return t < 0 ? new String[] { s, "" } : new String[] { s.substring(0, t), s.substring(t + 1) }; }
+
+    private void pick(String kind) {
+        pickKind = kind;
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");      // .imforge.json, .ttf and .otf have no dependable MIME type; the core checks what it gets
+        if (kind.equals("image")) i.putExtra(Intent.EXTRA_MIME_TYPES, new String[] { "image/png", "image/jpeg", "image/bmp", "image/x-ms-bmp" });
+        startActivityForResult(i, REQ_PICK);
+    }
+    private void save(String path, String name) {
+        savePath = path; saveName = name;
+        Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("application/zip");
+        i.putExtra(Intent.EXTRA_TITLE, name);
+        startActivityForResult(i, REQ_SAVE);
+    }
+    private void share(String path) {
+        Uri uri = ShareProvider.uriFor(new File(path));
+        Intent i = new Intent(Intent.ACTION_SEND);
+        i.setType("application/zip");
+        i.putExtra(Intent.EXTRA_STREAM, uri);
+        i.setClipData(ClipData.newRawUri("", uri));
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        startActivity(Intent.createChooser(i, null));
+    }
+    /** A plain Android text box for long code: system selection, copy/paste and every keyboard feature work in it. */
+    private void editText(String title, String text) {
+        final EditText box = new EditText(this);
+        box.setTypeface(Typeface.MONOSPACE);
+        box.setTextSize(14);
+        box.setGravity(Gravity.TOP | Gravity.START);
+        box.setHorizontallyScrolling(true);
+        box.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+        box.setTypeface(Typeface.MONOSPACE);
+        box.setMinLines(8);
+        box.setText(text);
+        AlertDialog d = new AlertDialog.Builder(this).setTitle(title).setView(box)
+                .setPositiveButton(android.R.string.ok, new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, int which) { Native.textEdited(Native.utf8(box.getText().toString())); }
+                })
+                .setNegativeButton(android.R.string.cancel, null).create();
+        if (d.getWindow() != null) d.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE | WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
+        d.show();
+        if (d.getWindow() != null) d.getWindow().setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.WRAP_CONTENT);
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        Uri uri = result == RESULT_OK && data != null ? data.getData() : null;
+        if (request == REQ_PICK) {
+            if (uri == null) { Native.filePicked(Native.utf8(pickKind), Native.utf8(""), Native.utf8("")); return; }
+            importUri(uri, pickKind);
+        } else if (request == REQ_SAVE) {
+            if (uri == null || savePath == null) { Native.fileSaved(false, Native.utf8("cancelled")); return; }
+            try {
+                InputStream in = new FileInputStream(savePath);
+                try {
+                    OutputStream out = getContentResolver().openOutputStream(uri, "w");
+                    if (out == null) throw new IOException("cannot write there");
+                    try { copy(in, out, Long.MAX_VALUE); } finally { out.close(); }
+                } finally { in.close(); }
+                String shown = displayName(uri);
+                Native.fileSaved(true, Native.utf8(shown.isEmpty() ? saveName : shown));
+            } catch (Exception e) {
+                Log.w(TAG, "save failed", e);
+                Native.fileSaved(false, Native.utf8(String.valueOf(e.getMessage())));
+            }
+        }
+    }
+    /** Copies the picked document into the cache (the core wants a path) and hands it over. */
+    private void importUri(Uri uri, String kind) {
+        String name = displayName(uri);
+        if (name.isEmpty()) name = kind.equals("font") ? "font.ttf" : kind.equals("image") ? "image.png" : "project.zip";
+        name = name.replaceAll("[/\\\\:*?\"<>|\\u0000-\\u001f]", "_");
+        try {
+            File dir = new File(getCacheDir(), "pick"); deleteTree(dir); dir.mkdirs();
+            File file = new File(dir, name);
+            InputStream in = getContentResolver().openInputStream(uri);
+            if (in == null) throw new IOException("cannot open the file");
+            try { OutputStream out = new FileOutputStream(file); try { copy(in, out, MAX_IMPORT); } finally { out.close(); } } finally { in.close(); }
+            Native.filePicked(Native.utf8(kind), Native.utf8(file.getAbsolutePath()), Native.utf8(name));
+        } catch (Exception e) {
+            Log.w(TAG, "import failed", e);
+            Toast.makeText(this, String.valueOf(e.getMessage()), Toast.LENGTH_LONG).show();
+            Native.filePicked(Native.utf8(kind), Native.utf8(""), Native.utf8(""));
+        }
     }
     private String displayName(Uri uri) {
-        String name = null;
-        try (Cursor c = getContentResolver().query(uri, new String[] { OpenableColumns.DISPLAY_NAME }, null, null, null)) {
-            if (c != null && c.moveToFirst()) name = c.getString(0);
-        } catch (Exception ignored) { }
-        if (name == null) name = uri.getLastPathSegment();
-        return name == null ? "file" : name;
-    }
-
-    @Override protected void onActivityResult(int req, int res, Intent data) {
-        super.onActivityResult(req, res, data);
-        final Uri uri = res == RESULT_OK && data != null ? data.getData() : null;
-        if (req == REQ_EXPORT) {
-            final File zip = pendingZip; pendingZip = null;
-            if (uri == null || zip == null) { callJs("IMF.onExport(false,'cancelled')"); return; }
-            new Thread(new Runnable() { @Override public void run() {
-                try (InputStream in = new FileInputStream(zip); OutputStream out = getContentResolver().openOutputStream(uri, "w")) {
-                    if (out == null) throw new IOException("cannot open the destination");
-                    copy(in, out, Long.MAX_VALUE);
-                    callJs("IMF.onExport(true," + JSONObject.quote(displayName(uri)) + ")");
-                } catch (Exception e) { callJs("IMF.onExport(false," + JSONObject.quote(String.valueOf(e.getMessage())) + ")"); }
-                zip.delete();
-            } }).start();
-        } else if (req == REQ_IMPORT && uri != null) {
-            new Thread(new Runnable() { @Override public void run() { importFrom(uri); } }).start();
-        } else if (req == REQ_ASSET && uri != null) {
-            new Thread(new Runnable() { @Override public void run() {
-                try {
-                    String name = safeName(displayName(uri));
-                    if (!isAssetExt(name)) throw new IOException("unsupported file type: " + name);
-                    try (InputStream in = getContentResolver().openInputStream(uri); OutputStream out = new FileOutputStream(new File(assetsDir, name))) {
-                        if (in == null) throw new IOException("cannot read the file");
-                        copy(in, out, MAX_IMPORT);
-                    }
-                    Native.reloadAssets();
-                    callJs("IMF.onAsset(" + JSONObject.quote(name) + "," + JSONObject.quote(pendingAssetKind) + ")");
-                } catch (Exception e) { toast(String.valueOf(e.getMessage())); }
-            } }).start();
-        }
-    }
-
-    private void importFrom(Uri uri) {
-        try (InputStream raw = getContentResolver().openInputStream(uri)) {
-            if (raw == null) throw new IOException("cannot read the file");
-            byte[] data = readAll(raw, MAX_IMPORT);
-            String project = null;
-            if (data.length > 4 && data[0] == 'P' && data[1] == 'K') {
-                String found = null; int foundDepth = Integer.MAX_VALUE; long total = 0;
-                try (ZipInputStream zin = new ZipInputStream(new java.io.ByteArrayInputStream(data))) {
-                    ZipEntry e;
-                    while ((e = zin.getNextEntry()) != null) {
-                        if (e.isDirectory()) continue;
-                        String path = e.getName().replace('\\', '/');
-                        String base = safeName(path);
-                        boolean isProject = base.endsWith(".imforge.json") || base.equals("imforge.json");
-                        boolean isAsset = path.contains("assets/") && isAssetExt(base);
-                        if (!isProject && !isAsset) continue;
-                        byte[] bytes = readAll(zin, MAX_IMPORT);
-                        total += bytes.length;
-                        if (total > 4 * MAX_IMPORT) throw new IOException("archive is too large");
-                        if (isProject) {
-                            int depth = path.split("/").length;
-                            if (depth < foundDepth) { foundDepth = depth; found = new String(bytes, StandardCharsets.UTF_8); }
-                        } else if (!base.isEmpty()) {
-                            try (OutputStream out = new FileOutputStream(new File(assetsDir, base))) { out.write(bytes); }
-                        }
-                    }
-                }
-                if (found == null) throw new IOException("no *.imforge.json inside the archive");
-                project = found;
-                Native.reloadAssets();
-            } else project = new String(data, StandardCharsets.UTF_8);
-            if (project.startsWith("\uFEFF")) project = project.substring(1);
-            callJs("IMF.onImport(" + JSONObject.quote(project) + "," + JSONObject.quote(displayName(uri)) + ")");
-        } catch (Exception e) {
-            callJs("IMF.onImport(null," + JSONObject.quote(String.valueOf(e.getMessage())) + ")");
-        }
-    }
-
-    private void addBundleDir(ZipOutputStream zos, HashSet<String> seen, String assetPath, String zipPath) throws IOException {
-        AssetManager am = getAssets();
-        String[] list = am.list(assetPath);
-        if (list == null || list.length == 0) { addEntry(zos, seen, zipPath, am.open(assetPath)); return; }
-        for (String n : list) addBundleDir(zos, seen, assetPath + "/" + n, zipPath.isEmpty() ? n : zipPath + "/" + n);
-    }
-    private static void addEntry(ZipOutputStream zos, HashSet<String> seen, String path, InputStream in) throws IOException {
-        try {
-            if (path.startsWith("/") || path.contains("..") || !seen.add(path)) return;
-            zos.putNextEntry(new ZipEntry(path));
-            copy(in, zos, Long.MAX_VALUE);
-            zos.closeEntry();
-        } finally { in.close(); }
-    }
-    private File buildZip(JSONObject m) throws Exception {
-        File dir = new File(getCacheDir(), "export");
-        dir.mkdirs();
-        File[] old = dir.listFiles();
-        if (old != null) for (File f : old) f.delete();
-        String name = safeName(m.optString("name", "imforge-export"));
-        if (name.isEmpty()) name = "imforge-export";
-        File zip = new File(dir, name + ".zip");
-        String rootDir = m.optString("root", "");
-        JSONArray files = m.getJSONArray("files");
-        HashSet<String> seen = new HashSet<String>();
-        try (ZipOutputStream zos = new ZipOutputStream(new FileOutputStream(zip))) {
-            for (int i = 0; i < files.length(); i++) {
-                JSONObject f = files.getJSONObject(i);
-                String path = rootDir + f.getString("path");
-                if (f.has("text")) addEntry(zos, seen, path, new java.io.ByteArrayInputStream(f.getString("text").getBytes(StandardCharsets.UTF_8)));
-                else if (f.has("bundleDir")) addBundleDir(zos, seen, "bundle/" + f.getString("bundleDir").replace("..", ""), path);
-                else if (f.has("asset")) {
-                    String an = safeName(f.getString("asset"));
-                    File af = new File(assetsDir, an);
-                    if (!af.isFile()) af = new File(builtinDir, an);
-                    if (af.isFile()) addEntry(zos, seen, path, new FileInputStream(af));
-                }
-            }
-        }
-        return zip;
-    }
-
-    // ---------------------------------------------------------------- JS bridge (called on a WebView worker thread)
-    private final class Bridge {
-        @JavascriptInterface public void setProject(String json) { Native.setProject(json.getBytes(StandardCharsets.UTF_8)); }
-        @JavascriptInterface public void setViewport(float x, float y, float w, float h) { Native.setViewport(x, y, w, h); }
-        @JavascriptInterface public void touch(int action, float x, float y) { Native.touch(action, x, y); }
-        @JavascriptInterface public void pinch(float cx, float cy, float scale, float dx, float dy) { Native.pinch(cx, cy, scale, dx, dy); }
-        @JavascriptInterface public void setMode(int edit) { Native.setMode(edit); }
-        @JavascriptInterface public void select(String id) { Native.select((id == null ? "" : id).getBytes(StandardCharsets.UTF_8)); }
-        @JavascriptInterface public void fit() { Native.fit(); }
-        @JavascriptInterface public void toast(String msg) { MainActivity.this.toast(msg); }
-        @JavascriptInterface public String info() {
+        String name = "";
+        if ("content".equals(uri.getScheme())) {
             try {
-                JSONObject o = new JSONObject();
-                o.put("version", getPackageManager().getPackageInfo(getPackageName(), 0).versionName);
-                o.put("sdk", Build.VERSION.SDK_INT);
-                o.put("device", Build.MANUFACTURER + " " + Build.MODEL);
-                return o.toString();
-            } catch (Exception e) { return "{}"; }
-        }
-        @JavascriptInterface public void showKeyboard(final boolean on) {
-            runOnUiThread(new Runnable() { @Override public void run() {
-                InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
-                if (on) { preview.requestFocus(); imm.showSoftInput(preview, 0); }
-                else { imm.hideSoftInputFromWindow(preview.getWindowToken(), 0); web.requestFocus(); }
-            } });
-        }
-
-        @JavascriptInterface public String listProjects() {
-            JSONArray arr = new JSONArray();
-            File[] files = projectsDir.listFiles();
-            if (files != null) {
-                Arrays.sort(files, new java.util.Comparator<File>() { @Override public int compare(File a, File b) { return Long.compare(b.lastModified(), a.lastModified()); } });
-                for (File f : files) {
-                    if (!f.getName().endsWith(".json")) continue;
-                    try { JSONObject o = new JSONObject(); o.put("name", f.getName().substring(0, f.getName().length() - 5)); o.put("time", f.lastModified()); o.put("size", f.length()); arr.put(o); } catch (Exception ignored) { }
-                }
-            }
-            return arr.toString();
-        }
-        @JavascriptInterface public String readProject(String name) {
-            File f = new File(projectsDir, safeName(name) + ".json");
-            try (InputStream in = new FileInputStream(f)) { return new String(readAll(in, MAX_IMPORT), StandardCharsets.UTF_8); } catch (IOException e) { return null; }
-        }
-        @JavascriptInterface public boolean writeProject(String name, String json) {
-            String n = safeName(name);
-            if (n.isEmpty()) return false;
-            File tmp = new File(projectsDir, n + ".tmp"), f = new File(projectsDir, n + ".json");
-            try (OutputStream out = new FileOutputStream(tmp)) { out.write(json.getBytes(StandardCharsets.UTF_8)); } catch (IOException e) { return false; }
-            return tmp.renameTo(f);
-        }
-        @JavascriptInterface public boolean deleteProject(String name) { return new File(projectsDir, safeName(name) + ".json").delete(); }
-
-        @JavascriptInterface public String listAssets() {
-            JSONArray arr = new JSONArray();
-            try {
-                File[][] sets = { builtinDir.listFiles(), assetsDir.listFiles() };
-                for (int k = 0; k < 2; k++) {
-                    if (sets[k] == null) continue;
-                    Arrays.sort(sets[k]);
-                    for (File f : sets[k]) {
-                        if (!isAssetExt(f.getName())) continue;
-                        String n = f.getName().toLowerCase(Locale.ROOT);
-                        JSONObject o = new JSONObject();
-                        o.put("name", f.getName()); o.put("size", f.length()); o.put("builtin", k == 0);
-                        o.put("kind", n.endsWith(".ttf") || n.endsWith(".otf") ? "font" : "image");
-                        arr.put(o);
-                    }
-                }
+                Cursor c = getContentResolver().query(uri, new String[] { OpenableColumns.DISPLAY_NAME }, null, null, null);
+                if (c != null) { try { if (c.moveToFirst() && !c.isNull(0)) name = c.getString(0); } finally { c.close(); } }
             } catch (Exception ignored) { }
-            return arr.toString();
         }
-        @JavascriptInterface public boolean deleteAsset(String name) { boolean ok = new File(assetsDir, safeName(name)).delete(); Native.reloadAssets(); return ok; }
-        @JavascriptInterface public void pickAsset(String kind) {
-            pendingAssetKind = "image".equals(kind) ? "image" : "font";
-            Intent i = new Intent(Intent.ACTION_GET_CONTENT);
-            i.addCategory(Intent.CATEGORY_OPENABLE);
-            i.setType("image".equals(kind) ? "image/*" : "*/*");
-            try { startActivityForResult(i, REQ_ASSET); } catch (Exception e) { MainActivity.this.toast("No file picker available"); }
-        }
-        @JavascriptInterface public void importProject() {
-            Intent i = new Intent(Intent.ACTION_GET_CONTENT);
-            i.addCategory(Intent.CATEGORY_OPENABLE);
-            i.setType("*/*");
-            try { startActivityForResult(i, REQ_IMPORT); } catch (Exception e) { callJs("IMF.onImport(null,'No file picker available')"); }
-        }
-        @JavascriptInterface public void exportZip(String manifestJson) {
-            try {
-                JSONObject m = new JSONObject(manifestJson);
-                File zip = buildZip(m);
-                pendingZip = zip;
-                Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
-                i.addCategory(Intent.CATEGORY_OPENABLE);
-                i.setType("application/zip");
-                i.putExtra(Intent.EXTRA_TITLE, zip.getName());
-                startActivityForResult(i, REQ_EXPORT);
-            } catch (Exception e) {
-                callJs("IMF.onExport(false," + JSONObject.quote(String.valueOf(e.getMessage())) + ")");
-            }
-        }
+        if ((name == null || name.isEmpty()) && uri.getLastPathSegment() != null) { name = uri.getLastPathSegment(); int s = name.lastIndexOf('/'); if (s >= 0) name = name.substring(s + 1); }
+        return name == null ? "" : name;
+    }
+    /** "Open with ImForge" on an exported zip or a project file. */
+    private void handleViewIntent(Intent intent) {
+        if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction()) || intent.getData() == null) return;
+        Uri uri = intent.getData();
+        intent.setAction(Intent.ACTION_MAIN); intent.setData(null);      // once
+        importUri(uri, "project");
+    }
+
+    private void pushClipboard() {
+        if (clipboard == null) return;
+        try {
+            ClipData clip = clipboard.getPrimaryClip();
+            if (clip == null || clip.getItemCount() == 0) return;
+            CharSequence text = clip.getItemAt(0).coerceToText(this);
+            if (text != null && text.length() < 2 * 1024 * 1024) Native.setClipboard(Native.utf8(text.toString()));
+        } catch (Exception ignored) { }     // some devices refuse clipboard access in the background
     }
 }

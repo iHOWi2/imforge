@@ -25,7 +25,8 @@ void TextEdited(const char* utf8);                       // result of the host's
 void SetLocale(const char* tag);                         // e.g. "ru-RU"; call before Init()
 void SetNativeTextEditor(bool available);
 bool Back();                                             // false: nothing to close, the host may leave
-void Pause();                                            // save now
+void Pause();                                            // going to the background: saves on the next frame
+void SaveNow();                                          // saves immediately; call on the thread that calls Frame()
 
 // Requests for the host, one per call, in order:
 //   "kbd 1" / "kbd 2" (numeric) / "kbd 0"      show or hide the soft keyboard

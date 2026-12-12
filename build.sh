@@ -15,21 +15,23 @@ work=$root/build/apk; rm -rf "$work"; mkdir -p "$work/assets/bundle" "$work/clas
 
 for abi in $abis; do
     b=$root/build/ndk/$abi; mkdir -p "$b" "$work/lib/$abi"
-    [ -f "$b/build.ninja" ] || cmake -S "$root/native/android" -B "$b" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" \
+    [ -f "$b/build.ninja" ] || cmake -S "$root/app/jni" -B "$b" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" \
         -DANDROID_ABI="$abi" -DANDROID_PLATFORM=android-21 -DANDROID_STL=c++_static -DCMAKE_BUILD_TYPE=Release >/dev/null
-    ninja -C "$b" >/dev/null
+    ninja -C "$b" >/dev/null || { ninja -C "$b" 2>&1 | grep -E "error|FAILED" | head -20; exit 1; }
     "$strip" --strip-unneeded -o "$work/lib/$abi/libimforge.so" "$b/libimforge.so"
 done
 
-# Assets: the web UI, built-in fonts and the sources that go into exported archives.
-cp -r "$root/app/assets/www" "$root/app/assets/fonts" "$work/assets/"
-mkdir -p "$work/assets/bundle/imgui/backends" "$work/assets/bundle/lua" "$work/assets/bundle/runtime"
+# Assets, laid out as the core expects its bundle directory: fonts/ and bundle/{imgui,lua,runtime,templates}
+# (the sources that go into exported archives). The activity copies them to the app's files directory.
+mkdir -p "$work/assets/fonts" "$work/assets/bundle/imgui/backends" "$work/assets/bundle/lua" "$work/assets/bundle/runtime" "$work/assets/bundle/templates"
+for f in Roboto-Medium.ttf DroidSans.ttf Karla-Regular.ttf Cousine-Regular.ttf; do cp "$root/third_party/imgui/misc/fonts/$f" "$work/assets/fonts/"; done
+cp "$root/third_party/fonts/fa-solid-900.ttf" "$work/assets/fonts/"
 cp "$root"/third_party/imgui/*.cpp "$root"/third_party/imgui/*.h "$root"/third_party/imgui/LICENSE.txt "$work/assets/bundle/imgui/"
 cp "$root"/third_party/imgui/backends/* "$work/assets/bundle/imgui/backends/"
-cp "$root"/third_party/lua/src/*.c "$root"/third_party/lua/src/*.h "$root"/third_party/lua/README "$work/assets/bundle/lua/"
+cp "$root"/third_party/lua/src/*.c "$root"/third_party/lua/src/*.h "$work/assets/bundle/lua/"
 rm -f "$work/assets/bundle/lua/lua.c" "$work/assets/bundle/lua/luac.c"
-cp "$root"/native/imx.h "$root"/native/imx_lua.h "$root"/native/imforge_runtime.h "$root"/native/imforge_runtime.cpp "$work/assets/bundle/runtime/"
-cp -r "$root/export_templates" "$work/assets/bundle/templates"
+cp "$root"/native/imx.h "$root"/native/imx_lua.h "$root"/native/imforge_runtime.h "$root"/native/imforge_runtime.cpp "$root"/native/imforge_json.h "$work/assets/bundle/runtime/"
+cp "$root"/export_templates/* "$work/assets/bundle/templates/"
 
 "$bt/aapt2" compile --dir "$root/app/res" -o "$work/res.zip"
 "$bt/aapt2" link -o "$work/base.apk" --manifest "$root/app/AndroidManifest.xml" -I "$jar" -A "$work/assets" "$work/res.zip" $debug \

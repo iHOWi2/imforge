@@ -385,7 +385,8 @@ inline ParticleSet* GetParticles(ImGuiID id, int count) {
     Context& c = Ctx(); ParticleSet* ps = NULL;
     for (int i = 0; i < c.particles.Size; i++) if (c.particles[i]->id == id) { ps = c.particles[i]; break; }
     if (!ps) { ps = IM_NEW(ParticleSet)(); ps->id = id; c.particles.push_back(ps); }
-    if (count < 0) count = 0; if (count > 400) count = 400;
+    if (count < 0) count = 0;
+    if (count > 400) count = 400;
     if (ps->p.Size != count) {
         ImU32 seed = id | 1; ps->p.resize(count);
         for (int i = 0; i < count; i++) {
@@ -403,7 +404,10 @@ inline void Particles(ImDrawList* dl, ImGuiID id, ImVec2 a, ImVec2 b, int count,
     for (int i = 0; i < ps->p.Size; i++) {
         ImVec4& p = ps->p[i];
         p.x += p.z * speed * dt / w; p.y += p.w * speed * dt / h;
-        if (p.x < 0) p.x += 1; if (p.x > 1) p.x -= 1; if (p.y < 0) p.y += 1; if (p.y > 1) p.y -= 1;
+        if (p.x < 0) p.x += 1;
+        if (p.x > 1) p.x -= 1;
+        if (p.y < 0) p.y += 1;
+        if (p.y > 1) p.y -= 1;
     }
     int budget = 1200;   // keeps the draw list well below the 16-bit index limit
     for (int i = 0; i < ps->p.Size; i++) {
@@ -522,7 +526,9 @@ inline bool Toggle(const char* label, bool* v, const ToggleStyle& st = ToggleSty
     ImU32 on = st.colOn ? st.colOn : StyleCol(ImGuiCol_CheckMark), off = st.colOff ? st.colOff : StyleCol(ImGuiCol_FrameBg);
     ImU32 knob = st.colKnob ? st.colKnob : IM_COL32(255, 255, 255, 255);
     float al = style.Alpha;
-    if (st.colOn) on = MulAlpha(on, al); if (st.colOff) off = MulAlpha(off, al); knob = MulAlpha(knob, al);
+    if (st.colOn) on = MulAlpha(on, al);
+    if (st.colOff) off = MulAlpha(off, al);
+    knob = MulAlpha(knob, al);
     ImDrawList* dl = ImGui::GetWindowDrawList();
     ImVec2 sp = st.labelLeft ? ImVec2(pos.x + total - w, pos.y) : pos;
     ImU32 bg = MixU32(off, on, Sat(t));
@@ -575,7 +581,8 @@ inline bool Button(const char* label, ImVec2 size = ImVec2(0, 0), int variant = 
     ImVec2 ls = ImGui::CalcTextSize(label, lend);
     ImVec2 sz(size.x != 0 ? size.x : ls.x + style.FramePadding.x * 2, size.y != 0 ? size.y : ls.y + style.FramePadding.y * 2);
     if (sz.x < 0) sz.x = ImGui::GetContentRegionAvail().x + sz.x + 1.0f;
-    if (sz.x < 4) sz.x = 4; if (sz.y < 4) sz.y = 4;
+    if (sz.x < 4) sz.x = 4;
+    if (sz.y < 4) sz.y = 4;
     ImVec2 pos = ImGui::GetCursorScreenPos(); ImVec2 b(pos.x + sz.x, pos.y + sz.y);
     bool pressed = ImGui::InvisibleButton(label, sz);
     ImGuiID id = ImGui::GetItemID();

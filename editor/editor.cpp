@@ -538,13 +538,14 @@ static void DrawPanel() {
         dl->AddLine(L.panel.Min, ImVec2(L.panel.Max.x, L.panel.Min.y), UI::pal.border);
     }
     ImGui::BeginChild("##body", ImVec2(0, 0), false, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-    float w = ImGui::GetContentRegionAvail().x, tw = ImMax(D(50), floorf(w / (float)Tab_COUNT)), thh = D(48);
+    float w = ImGui::GetContentRegionAvail().x, tw = ImMax(D(38), floorf(w / (float)Tab_COUNT)), thh = D(48);
+    bool tabLabels = tw >= D(UI::ru ? 56 : 46);       // a narrow panel shows the icons only, so that all seven tabs stay in reach
     ImGui::BeginChild("##tabs", ImVec2(w, thh), false, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_HorizontalScrollbar);
     ImX::TouchScrollEnableX();
     for (int i = 0; i < Tab_COUNT; i++) {
         if (i) ImGui::SameLine();
         bool selected = S.tab == i && !S.panelCollapsed;
-        if (UI::TabButton(tabs[i].en, tabs[i].icon, UI::ru ? tabs[i].ru : tabs[i].en, selected, ImVec2(tw, thh))) {
+        if (UI::TabButton(tabs[i].en, tabs[i].icon, tabLabels ? (UI::ru ? tabs[i].ru : tabs[i].en) : "", selected, ImVec2(tw, thh))) {
             if (S.tab == i && !L.landscape) S.panelCollapsed = !S.panelCollapsed; else { S.tab = i; S.panelCollapsed = false; }
             S.autoFit = true;
         }
@@ -658,7 +659,8 @@ bool Frame() {
     // housekeeping
     bool busy = ImGui::IsAnyItemActive() || G.mode != G_None || S.ed->IO.MouseDown[0];
     if (S.doc.pending && !busy) S.doc.Checkpoint();
-    if (S.doc.unsaved && !busy && S.now - S.lastChange > 1.0) SaveNow();
+    // Autosave a second after the last change. A focused text field must not hold it back: it can stay focused for minutes.
+    if (S.doc.unsaved && !S.ed->IO.MouseDown[0] && G.mode == G_None && S.now - S.lastChange > 1.0) SaveNow();
     int kbd = S.ed->IO.WantTextInput ? (UI::kbdWant == 2 ? 2 : 1) : ((S.play && S.pv->IO.WantTextInput) ? 1 : 0);
     if (kbd != S.kbdKind) { S.kbdKind = kbd; char b[16]; snprintf(b, sizeof(b), "kbd %d", kbd); Cmd(b); if (kbd) UI::scrollToActive = 6; }
     gCanBack = S.confirm || S.ed->OpenPopupStack.Size > 0 || S.ed->IO.WantTextInput || S.play || !S.sel.empty();
@@ -676,6 +678,7 @@ void SetLocale(const char* tag) { S.locale = tag ? tag : ""; }
 void SetNativeTextEditor(bool available) { S.nativeEdit = available; }
 bool Back() { if (!gCanBack) return false; InEv e; e.kind = Ev_Back; e.action = 0; e.pointer = 0; e.x = e.y = e.z = 0; e.flag = false; Push(e); return true; }
 void Pause() { InEv e; e.kind = Ev_Pause; e.action = 0; e.pointer = 0; e.x = e.y = e.z = 0; e.flag = false; Push(e); }
+void SaveNow() { if (!S.inited) return; if (S.doc.pending) S.doc.Checkpoint(); Ed::SaveNow(); Ed::SaveSettings(); }
 bool PollCommand(std::string& out) { std::lock_guard<std::mutex> lk(S.cmdMu); if (S.commands.empty()) return false; out = S.commands.front(); S.commands.pop_front(); return true; }
 
 // ---- test hooks of the desktop host
