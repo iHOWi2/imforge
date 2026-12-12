@@ -21,6 +21,9 @@ void Key(int key, bool down);
 void SetClipboard(const char* utf8);                     // the host reports the system clipboard text
 void FilePicked(const char* kind, const char* path, const char* displayName);   // empty path: cancelled
 void FileSaved(bool ok, const char* message);
+void TextEdited(const char* utf8);                       // result of the host's own text editor ("edit" request)
+void SetLocale(const char* tag);                         // e.g. "ru-RU"; call before Init()
+void SetNativeTextEditor(bool available);
 bool Back();                                             // false: nothing to close, the host may leave
 void Pause();                                            // save now
 
@@ -31,6 +34,7 @@ void Pause();                                            // save now
 //   "share <path>\t<name>"                      share sheet
 //   "clip <text>"                               set the system clipboard
 //   "url <address>"                             open in a browser
+//   "edit <title>\t<text>"                      edit a long text in the host's editor -> TextEdited()
 bool PollCommand(std::string& out);
 
 // Test hooks of the desktop host.

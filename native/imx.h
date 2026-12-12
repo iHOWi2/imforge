@@ -271,8 +271,8 @@ struct NavStyle {
 struct NavRec { ImGuiID id; bool vertical; NavStyle st; int count; float size; };
 
 struct TouchState {
-    bool tracking, scrolling; int axis; ImVec2 start, last, vel; ImGuiWindow* target; ImGuiWindow* inertia; ImGuiID lockId; ImGuiStorage xwin;
-    TouchState() : tracking(false), scrolling(false), axis(1), target(NULL), inertia(NULL), lockId(0) {}
+    bool tracking, scrolling, swallow; int axis; ImVec2 start, last, vel; ImGuiWindow* target; ImGuiWindow* inertia; ImGuiID lockId; ImGuiStorage xwin;
+    TouchState() : tracking(false), scrolling(false), swallow(false), axis(1), target(NULL), inertia(NULL), lockId(0) {}
 };
 struct Context {
     ImGuiStorage map; ImVector<AnimState> pool;
@@ -853,7 +853,13 @@ inline void TouchScroll(float slop = 8.0f, float friction = 4.5f) {
     ImGuiContext& g = *ImGui::GetCurrentContext(); ImGuiIO& io = g.IO; TouchState& t = Ctx().touch;
     const ImGuiID sid = 0x7453c011;
     float dt = io.DeltaTime > 0.0f ? io.DeltaTime : 1.0f / 60.0f;
-    if (ImGui::IsMouseClicked(0)) { t.tracking = true; t.scrolling = false; t.start = t.last = io.MousePos; t.target = g.HoveredWindow; t.vel = ImVec2(0, 0); t.inertia = NULL; }
+    if (ImGui::IsMouseClicked(0)) {
+        // A touch while the list is still gliding only stops it: it must not press what happens to be under the finger.
+        t.swallow = false;
+        if (t.inertia) for (ImGuiWindow* w = g.HoveredWindow; w && !t.swallow; w = (w->Flags & ImGuiWindowFlags_ChildWindow) ? w->ParentWindow : NULL) if (w == t.inertia) t.swallow = true;
+        if (t.swallow) ImGui::SetActiveID(sid, t.inertia);
+        t.tracking = true; t.scrolling = false; t.start = t.last = io.MousePos; t.target = g.HoveredWindow; t.vel = ImVec2(0, 0); t.inertia = NULL;
+    }
     if (t.tracking && io.MouseDown[0]) {
         ImVec2 pos = io.MousePos;
         if (!t.scrolling && t.target) {
@@ -882,9 +888,11 @@ inline void TouchScroll(float slop = 8.0f, float friction = 4.5f) {
             if (g.ActiveId != sid) ImGui::SetActiveID(sid, t.target);
             ImGui::KeepAliveID(sid);
         }
+        else if (t.swallow && g.ActiveId == sid) ImGui::KeepAliveID(sid);
         t.last = pos;
     } else if (t.tracking) {
         t.tracking = false;
+        if (t.swallow) { t.swallow = false; if (!t.scrolling && g.ActiveId == sid) ImGui::ClearActiveID(); }
         if (t.scrolling) {
             t.scrolling = false; if (g.ActiveId == sid) ImGui::ClearActiveID();
             float v = t.axis == 1 ? t.vel.y : t.vel.x;
